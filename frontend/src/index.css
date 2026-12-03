@@ -203,3 +203,44 @@ button {
   font-size: 14px;
   margin-bottom: 12px;
 }
+
+/* ---- Вокал ---- */
+.app.wide { max-width: 960px; }
+
+.vocal-canvas {
+  width: 100%;
+  height: min(62vh, 560px);
+  display: block;
+  border: 1px solid #222;
+  background: #000;
+}
+
+.vocal-select {
+  width: 100%;
+  padding: 12px;
+  background: #000;
+  color: #fff;
+  border: 1px solid #333;
+  font-size: 15px;
+}
+
+.vocal-error {
+  border: 1px solid #ef4444;
+  color: #ef4444;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.vocal-notes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.vocal-chip { border: 1px solid #555; padding: 4px 8px; font-size: 12px; }
+
+.vocal-hist {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid #1a1a1a;
+  padding: 8px 0;
+  font-size: 13px;
+  color: #aaa;
+}

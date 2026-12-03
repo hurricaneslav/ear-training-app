@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import IntervalsSettings from './components/IntervalsSettings.jsx';
 import IntervalsExercise from './components/IntervalsExercise.jsx';
+import Vocal from './components/Vocal.jsx';
 import { createInitialProgress, computeUnlockedIds, DEFAULT_ENABLED, UNLOCK_ORDER } from './audio/exerciseEngine.js';
 import { api } from './api.js';
 import './index.css';
@@ -12,7 +13,7 @@ const DEFAULT_SETTINGS = {
   instrument: 'piano',
 };
 
-// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise'
+// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise' | 'vocal'
 export default function App() {
   const [screen, setScreen] = useState('home');
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -50,12 +51,16 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app ${screen === 'vocal' ? 'wide' : ''}`}>
       {screen === 'home' && (
         <div className="screen">
           <h1 style={{ marginBottom: 20 }}>Музыкальные упражнения</h1>
           <button className="card-btn" onClick={() => setScreen('ear-tab')}>
             <span>🎧 Развитие слуха</span>
+            <span className="muted">›</span>
+          </button>
+          <button className="card-btn" onClick={() => setScreen('vocal')}>
+            <span>🎤 Вокал — интонирование</span>
             <span className="muted">›</span>
           </button>
         </div>
@@ -90,6 +95,8 @@ export default function App() {
           onBack={() => setScreen('interval-settings')}
         />
       )}
+
+      {screen === 'vocal' && <Vocal onBack={() => setScreen('home')} />}
     </div>
   );
 }

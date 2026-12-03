@@ -3,7 +3,7 @@ import json
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 import asyncpg
 
@@ -32,6 +32,32 @@ async def init_db(p: asyncpg.Pool):
                 fixed_root INTEGER,
                 direction_mode TEXT NOT NULL DEFAULT 'both',
                 instrument TEXT NOT NULL DEFAULT 'piano'
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS vocal_attempts (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                level_id INTEGER NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                score INTEGER NOT NULL,
+                stars INTEGER NOT NULL,
+                hit_rate DOUBLE PRECISION NOT NULL,
+                avg_abs_cents DOUBLE PRECISION,
+                notes TEXT NOT NULL DEFAULT '[]'
+            )
+        """)
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS vocal_attempts_user_idx ON vocal_attempts (user_id, created_at DESC)"
+        )
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS vocal_progress (
+                user_id BIGINT NOT NULL,
+                level_id INTEGER NOT NULL,
+                best_score INTEGER NOT NULL DEFAULT 0,
+                best_stars INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, level_id)
             )
         """)
 
@@ -156,6 +182,98 @@ async def post_answer(user_id: int, payload: AnswerPayload):
             0 if payload.is_correct else 1,
         )
     return {"ok": True}
+
+
+
+# ---------- Vocal (интонирование) ----------
+
+class VocalAttemptPayload(BaseModel):
+    level_id: int = Field(ge=0, le=99)
+    score: int = Field(ge=0, le=10000)
+    stars: int = Field(ge=0, le=3)
+    hit_rate: float = Field(ge=0, le=1)
+    avg_abs_cents: Optional[float] = Field(default=None, ge=0, le=1200)
+    notes: list[dict] = Field(default_factory=list, max_length=64)
+
+
+@app.post("/api/{user_id}/vocal/attempt")
+async def post_vocal_attempt(user_id: int, payload: VocalAttemptPayload):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO vocal_attempts (user_id, level_id, score, stars, hit_rate, avg_abs_cents, notes)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """,
+                user_id,
+                payload.level_id,
+                payload.score,
+                payload.stars,
+                payload.hit_rate,
+                payload.avg_abs_cents,
+                json.dumps(payload.notes),
+            )
+            await conn.execute(
+                """
+                INSERT INTO vocal_progress (user_id, level_id, best_score, best_stars, attempts)
+                VALUES ($1, $2, $3, $4, 1)
+                ON CONFLICT (user_id, level_id) DO UPDATE SET
+                    best_score = GREATEST(vocal_progress.best_score, EXCLUDED.best_score),
+                    best_stars = GREATEST(vocal_progress.best_stars, EXCLUDED.best_stars),
+                    attempts = vocal_progress.attempts + 1
+                """,
+                user_id,
+                payload.level_id,
+                payload.score,
+                payload.stars,
+            )
+    return {"ok": True}
+
+
+@app.get("/api/{user_id}/vocal/progress")
+async def get_vocal_progress(user_id: int):
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT level_id, best_score, best_stars, attempts FROM vocal_progress WHERE user_id = $1",
+            user_id,
+        )
+    levels = {
+        str(r["level_id"]): {
+            "best_score": r["best_score"],
+            "best_stars": r["best_stars"],
+            "attempts": r["attempts"],
+        }
+        for r in rows
+    }
+    # общий счёт = сумма рекордов по уровням (набить очки повторами одного уровня нельзя)
+    return {"levels": levels, "total_points": sum(r["best_score"] for r in rows)}
+
+
+@app.get("/api/{user_id}/vocal/history")
+async def get_vocal_history(user_id: int, limit: int = 50):
+    limit = max(1, min(limit, 200))
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, level_id, created_at, score, stars, hit_rate, avg_abs_cents
+            FROM vocal_attempts WHERE user_id = $1
+            ORDER BY created_at DESC LIMIT $2
+            """,
+            user_id,
+            limit,
+        )
+    return [
+        {
+            "id": r["id"],
+            "level_id": r["level_id"],
+            "created_at": r["created_at"].isoformat(),
+            "score": r["score"],
+            "stars": r["stars"],
+            "hit_rate": r["hit_rate"],
+            "avg_abs_cents": r["avg_abs_cents"],
+        }
+        for r in rows
+    ]
 
 
 @app.get("/")

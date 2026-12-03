@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE || 'https://YOUR-RAILWAY-APP.up.railway.app';
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://ear-training-app-production.up.railway.app';
 
 function getUserId() {
   const tg = window.Telegram?.WebApp;
@@ -26,6 +26,13 @@ export const api = {
   getProgress: () => req(`/api/${getUserId()}/progress`),
   postAnswer: (payload) =>
     req(`/api/${getUserId()}/answer`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getVocalProgress: () => req(`/api/${getUserId()}/vocal/progress`),
+  getVocalHistory: () => req(`/api/${getUserId()}/vocal/history?limit=50`),
+  postVocalAttempt: (payload) =>
+    req(`/api/${getUserId()}/vocal/attempt`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
