@@ -31,8 +31,9 @@ export const LEVELS = [
 ];
 
 // Строит ноты уровня: время в секундах от начала мелодии.
-export function buildMelody(level, tonicMidi) {
-  const beat = 60 / level.bpm;
+// tempo — процент от штатного темпа уровня (100 = как задумано).
+export function buildMelody(level, tonicMidi, tempo = 100) {
+  const beat = 60 / (level.bpm * (tempo / 100));
   let t = 0;
   return level.notes.map((n) => {
     const [semi, beats] = Array.isArray(n) ? n : [n, 1];

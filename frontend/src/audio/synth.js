@@ -4,6 +4,13 @@
 
 let ctx = null;
 let masterOut = null;
+let masterVolume = 1; // общая громкость всех звуков (1 = исходный уровень)
+
+// Меняет громкость сразу — в том числе у звука, который играет прямо сейчас.
+export function setMasterVolume(v) {
+  masterVolume = Math.max(0, Math.min(3, v));
+  if (masterOut) masterOut.gain.value = masterVolume;
+}
 
 export function getAudioContext() {
   if (!ctx) {
@@ -19,7 +26,7 @@ export function getMasterOut() {
   const audioCtx = getAudioContext();
   if (!masterOut || masterOut.context !== audioCtx) {
     masterOut = audioCtx.createGain();
-    masterOut.gain.value = 1;
+    masterOut.gain.value = masterVolume;
     masterOut.connect(audioCtx.destination);
   }
   return masterOut;

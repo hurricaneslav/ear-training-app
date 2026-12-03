@@ -8,7 +8,8 @@ export function foldCents(c) {
 }
 
 // frames: [{ t, midi|null }] — время в секундах той же шкалы, что и note.start/end.
-export function scoreNote(frames, note, tol) {
+// octave: 'any' — октава не важна (разница сворачивается), 'exact' — считается как есть
+export function scoreNote(frames, note, tol, octave = 'any') {
   const skip = Math.min(0.25, note.dur * 0.35); // пропускаем «вхождение» в ноту
   const ws = note.start + skip;
   const inWin = frames.filter((f) => f.t >= ws && f.t <= note.end);
@@ -16,7 +17,9 @@ export function scoreNote(frames, note, tol) {
   if (voiced.length < 4 || voiced.length / inWin.length < 0.4) {
     return { err: null, absErr: null, score: 0, status: 'none' };
   }
-  const errs = voiced.map((f) => foldCents((f.midi - note.midi) * 100)).sort((a, b) => a - b);
+  const errs = voiced
+    .map((f) => (octave === 'exact' ? (f.midi - note.midi) * 100 : foldCents((f.midi - note.midi) * 100)))
+    .sort((a, b) => a - b);
   const err = errs[errs.length >> 1]; // медиана — устойчива к срывам и вибрато
   const absErr = Math.abs(err);
   let score;
@@ -51,7 +54,7 @@ export function summarize(noteResults, level) {
   return { hits, hitRate, accuracy, avgAbsErr, maxStreak, passed, stars, points };
 }
 
-export function scoreAttempt(notes, frames, level) {
-  const results = notes.map((n) => scoreNote(frames, n, level.tol));
+export function scoreAttempt(notes, frames, level, octave = 'any') {
+  const results = notes.map((n) => scoreNote(frames, n, level.tol, octave));
   return { notes: results, ...summarize(results, level) };
 }

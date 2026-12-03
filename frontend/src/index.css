@@ -205,7 +205,7 @@ button {
 }
 
 /* ---- Вокал ---- */
-.app.wide { max-width: 960px; }
+.app.wide { max-width: 1280px; }
 
 .vocal-canvas {
   width: 100%;
@@ -243,4 +243,52 @@ button {
   padding: 8px 0;
   font-size: 13px;
   color: #aaa;
+}
+
+/* ---- Вокал: живые настройки ---- */
+.vocal-details {
+  border: 1px solid #222;
+  padding: 0 14px 14px;
+  margin: 12px 0;
+}
+.vocal-details > summary {
+  cursor: pointer;
+  color: #aaa;
+  font-size: 13px;
+  padding: 12px 0;
+}
+.vocal-quick { align-items: stretch; margin-bottom: 8px; }
+.vocal-key {
+  flex: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #333;
+  font-size: 14px;
+}
+.vocal-info {
+  border: 1px solid #555;
+  color: #ccc;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.vocal-sliders { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+.vocal-slider { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #aaa; }
+.vocal-slider b { color: #fff; font-weight: 500; }
+.vocal-slider input[type="range"] { width: 100%; accent-color: #fff; }
+
+/* ПК: холст слева, живые настройки справа — крутить ползунки, не теряя ноты из виду */
+.vocal-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+.vocal-side .vocal-details { margin-top: 0; }
+.vocal-side .vocal-sliders { gap: 10px; }
+.vocal-side .vocal-slider { min-width: 100%; }
+@media (max-width: 900px) {
+  .vocal-split { grid-template-columns: 1fr; }
+  .vocal-side .vocal-details { margin-top: 12px; }
 }

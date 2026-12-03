@@ -1,27 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import VocalSession from './VocalSession.jsx';
+import VocalFree from './VocalFree.jsx';
+import VocalSettings from './VocalSettings.jsx';
 import { LEVELS } from '../vocal/levels.js';
-import { midiName } from '../audio/pitch.js';
+import { loadCfg, saveCfg } from '../vocal/settings.js';
+import { setMasterVolume } from '../audio/synth.js';
 import { api } from '../api.js';
-
-const TONICS = Array.from({ length: 37 }, (_, i) => 36 + i); // C2 .. C5
-
-function load(key, fallback) {
-  try {
-    const v = localStorage.getItem(key);
-    return v == null ? fallback : JSON.parse(v);
-  } catch (e) { return fallback; }
-}
-function save(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* хранилище недоступно */ }
-}
 
 export default function Vocal({ onBack }) {
   const [levelId, setLevelId] = useState(null);
   const [progress, setProgress] = useState({ levels: {}, total_points: 0 });
   const [history, setHistory] = useState([]);
-  const [tonic, setTonic] = useState(() => load('vocal_tonic', 48));
-  const [singAlong, setSingAlong] = useState(() => load('vocal_sing_along', true));
+  const [cfg, setCfg] = useState(loadCfg);
+
+  // патч настроек: сохраняется сразу; функциональное обновление безопасно при вызовах из таймеров
+  const onCfg = useCallback((patch) => {
+    setCfg((c) => {
+      const n = { ...c, ...patch };
+      saveCfg(n);
+      return n;
+    });
+  }, []);
+
+  // громкость вокала не должна «протекать» в другие упражнения
+  useEffect(() => () => setMasterVolume(1), []);
 
   const refresh = useCallback(() => {
     api.getVocalProgress().then(setProgress).catch(() => {});
@@ -32,14 +34,18 @@ export default function Vocal({ onBack }) {
   const stars = (id) => progress.levels[id]?.best_stars || 0;
   const unlocked = (id) => id === 0 || stars(id - 1) >= 1;
 
+  if (levelId === 'free') {
+    return <VocalFree cfg={cfg} onCfg={onCfg} onBack={() => setLevelId(null)} />;
+  }
+
   if (levelId != null) {
     const level = LEVELS.find((l) => l.id === levelId);
     return (
       <VocalSession
         key={levelId}
         level={level}
-        tonicMidi={tonic}
-        singAlong={singAlong}
+        cfg={cfg}
+        onCfg={onCfg}
         hasNext={levelId + 1 < LEVELS.length}
         onBack={() => setLevelId(null)}
         onNext={() => setLevelId(levelId + 1)}
@@ -58,25 +64,18 @@ export default function Vocal({ onBack }) {
         Всего очков: <b style={{ color: '#fff' }}>{progress.total_points}</b> · пройдено уровней: {LEVELS.filter((l) => stars(l.id) >= 1).length}/{LEVELS.length}
       </p>
 
-      <div className="section-title">Стартовая нота (тоника)</div>
-      <select
-        className="vocal-select"
-        value={tonic}
-        onChange={(e) => { const v = Number(e.target.value); setTonic(v); save('vocal_tonic', v); }}
-      >
-        {TONICS.map((m) => <option key={m} value={m}>{midiName(m)}{m === 60 ? ' (средняя до)' : ''}</option>)}
-      </select>
-      <p className="muted" style={{ marginTop: 6 }}>Выбери ноту, с которой комфортно начинать. Октава не важна — поёшь в своём регистре.</p>
+      <button className="card-btn" style={{ marginTop: 14 }} onClick={() => setLevelId('free')}>
+        <span>
+          🎹 Свободный режим
+          <span className="muted" style={{ display: 'block', marginTop: 3 }}>Вся клавиатура: пой и смотри, какую ноту берёшь, измерь свой диапазон</span>
+        </span>
+        <span className="muted">›</span>
+      </button>
 
-      <div className="section-title">Режим теста</div>
-      <div className="row">
-        <button className={`pill ${singAlong ? 'on' : ''}`} style={{ textAlign: 'center' }} onClick={() => { setSingAlong(true); save('vocal_sing_along', true); }}>
-          Подпевать (в наушниках)
-        </button>
-        <button className={`pill ${!singAlong ? 'on' : ''}`} style={{ textAlign: 'center' }} onClick={() => { setSingAlong(false); save('vocal_sing_along', false); }}>
-          По памяти
-        </button>
-      </div>
+      <details className="vocal-details" style={{ marginTop: 6 }}>
+        <summary>Настройки (тоника, звук, октава, непрерывный режим, микрофон)</summary>
+        <VocalSettings cfg={cfg} onCfg={onCfg} />
+      </details>
 
       <div className="section-title">Уровни</div>
       {LEVELS.map((l) => {
