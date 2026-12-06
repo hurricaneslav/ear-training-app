@@ -1,8 +1,8 @@
 import { midiName } from '../audio/pitch.js';
 import { INSTRUMENTS } from '../audio/instruments.js';
 
-export const TONIC_MIN = 36; // C2
-export const TONIC_MAX = 72; // C5
+export const TONIC_MIN = 28; // E1 (для своих мелодий шире, чем у встроенных уровней)
+export const TONIC_MAX = 76; // E5
 const TONICS = Array.from({ length: TONIC_MAX - TONIC_MIN + 1 }, (_, i) => TONIC_MIN + i);
 
 function Pills({ value, options, onChange }) {
@@ -118,10 +118,25 @@ export default function VocalSettings({ cfg, onCfg, inSession = false }) {
 
       <div className="section-title">Режим теста</div>
       <Pills
-        value={cfg.singAlong}
-        onChange={(v) => onCfg({ singAlong: v })}
-        options={[[true, 'Подпевать (в наушниках)'], [false, 'По памяти']]}
+        value={cfg.testMode}
+        onChange={(v) => onCfg({ testMode: v })}
+        options={[['along', 'Подпевать'], ['listenFirst', 'Фраза → повтор'], ['memory', 'По памяти']]}
       />
+      <p className="muted" style={{ marginTop: 6 }}>
+        {cfg.testMode === 'along' && 'Мелодия играет, ты подпеваешь (лучше в наушниках). Самый лёгкий режим.'}
+        {cfg.testMode === 'listenFirst' && 'Сначала вся фраза звучит целиком, потом ты повторяешь её сам — блоки остаются на экране, но звучит только тоника. Средний уровень сложности.'}
+        {cfg.testMode === 'memory' && 'Играет только тоника, мелодию поёшь сам по блокам. Самый сложный режим.'}
+      </p>
+
+      <div className="section-title">Подписи на блоках</div>
+      <Pills
+        value={cfg.showDegrees}
+        onChange={(v) => onCfg({ showDegrees: v })}
+        options={[[true, 'Ступени включены'], [false, 'Выключены']]}
+      />
+      <p className="muted" style={{ marginTop: 6 }}>
+        1 — тоника, 3 — терция, 5 — квинта, ♭3 — малая терция; апостроф — октавой выше (1' — октава), запятая — октавой ниже.
+      </p>
 
       <div className="section-title">Октава</div>
       <Pills

@@ -1,19 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import VocalSession from './VocalSession.jsx';
 import VocalFree from './VocalFree.jsx';
-import VocalSettings from './VocalSettings.jsx';
-import { LEVELS } from '../vocal/levels.js';
+import VocalSettings, { TONIC_MIN, TONIC_MAX } from './VocalSettings.jsx';
+import VocalStats from './VocalStats.jsx';
+import MelodyEditor from './MelodyEditor.jsx';
+import { ORDERED_LEVELS, levelNumber } from '../vocal/levels.js';
+import { melodyToLevel } from '../vocal/melody.js';
 import { loadCfg, saveCfg } from '../vocal/settings.js';
 import { setMasterVolume } from '../audio/synth.js';
 import { api } from '../api.js';
 
 export default function Vocal({ onBack }) {
-  const [levelId, setLevelId] = useState(null);
+  // view: null (список) | 'free' | { type: 'level', level } | { type: 'editor', melody }
+  const [view, setView] = useState(null);
+  const [melodies, setMelodies] = useState([]); // только описания (без нот) — список дешёвый
   const [progress, setProgress] = useState({ levels: {}, total_points: 0 });
-  const [history, setHistory] = useState([]);
   const [cfg, setCfg] = useState(loadCfg);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const melodyCache = useRef(new Map()); // ноты открытых мелодий — запрашиваем один раз
 
-  // патч настроек: сохраняется сразу; функциональное обновление безопасно при вызовах из таймеров
+  // патч настроек: сохраняется локально сразу; функциональное обновление безопасно при вызовах из таймеров
   const onCfg = useCallback((patch) => {
     setCfg((c) => {
       const n = { ...c, ...patch };
@@ -25,46 +32,116 @@ export default function Vocal({ onBack }) {
   // громкость вокала не должна «протекать» в другие упражнения
   useEffect(() => () => setMasterVolume(1), []);
 
-  const refresh = useCallback(() => {
+  // При входе — два лёгких запроса: прогресс и список мелодий. Дальше экран живёт без повторных запросов.
+  useEffect(() => {
     api.getVocalProgress().then(setProgress).catch(() => {});
-    api.getVocalHistory().then(setHistory).catch(() => {});
+    api.getMelodies().then(setMelodies).catch(() => {});
   }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  const reloadMelodies = () => api.getMelodies().then(setMelodies).catch(() => {});
+
+  // Результат раунда обновляет счёт локально — повторно спрашивать сервер не нужно
+  const onAttempt = useCallback((levelId, { points, stars }) => {
+    setProgress((p) => {
+      const cur = p.levels[levelId] || { best_score: 0, best_stars: 0, attempts: 0 };
+      const next = { best_score: Math.max(cur.best_score, points), best_stars: Math.max(cur.best_stars, stars), attempts: cur.attempts + 1 };
+      const levels = { ...p.levels, [levelId]: next };
+      return { levels, total_points: Object.values(levels).reduce((a, l) => a + l.best_score, 0) };
+    });
+  }, []);
 
   const stars = (id) => progress.levels[id]?.best_stars || 0;
-  const unlocked = (id) => id === 0 || stars(id - 1) >= 1;
+  // Уровень открыт, если он первый, пройден предыдущий — или ты уже прошёл что-то дальше
+  // (так вклинивание новых уровней в середину не закрывает то, что ты уже открыл).
+  const unlocked = (i) => {
+    if (i === 0 || stars(ORDERED_LEVELS[i - 1].id) >= 1) return true;
+    return ORDERED_LEVELS.slice(i).some((l) => stars(l.id) >= 1);
+  };
 
-  if (levelId === 'free') {
-    return <VocalFree cfg={cfg} onCfg={onCfg} onBack={() => setLevelId(null)} />;
+  const getMelody = useCallback(async (id) => {
+    if (melodyCache.current.has(id)) return melodyCache.current.get(id);
+    const m = await api.getMelody(id);
+    melodyCache.current.set(id, m);
+    return m;
+  }, []);
+
+  // открыть свою мелодию: тоника = её первая нота, чтобы она звучала как записана (транспонировать можно дальше)
+  const openMelody = async (summary) => {
+    setBusy(true); setError('');
+    try {
+      const level = melodyToLevel(await getMelody(summary.id));
+      onCfg({ tonic: Math.max(TONIC_MIN, Math.min(TONIC_MAX, level.root)) });
+      setView({ type: 'level', level });
+    } catch (e) { setError('Не удалось загрузить мелодию. Проверь связь.'); }
+    setBusy(false);
+  };
+  const editMelody = async (summary) => {
+    setBusy(true); setError('');
+    try { setView({ type: 'editor', melody: await getMelody(summary.id) }); }
+    catch (e) { setError('Не удалось загрузить мелодию. Проверь связь.'); }
+    setBusy(false);
+  };
+  const saveMelody = async (payload, existing) => {
+    if (existing) { await api.updateMelody(existing.id, payload); melodyCache.current.delete(existing.id); }
+    else await api.createMelody(payload);
+    await reloadMelodies();
+    if (existing) api.getVocalProgress().then(setProgress).catch(() => {}); // если ноты менялись, сервер сбросил прогресс
+    setView(null);
+  };
+  const removeMelody = async (m) => {
+    try { await api.deleteMelody(m.id); } catch (e) { /* уже удалена */ }
+    melodyCache.current.delete(m.id);
+    await reloadMelodies();
+    api.getVocalProgress().then(setProgress).catch(() => {});
+    setView(null);
+  };
+
+  if (view === 'free') {
+    return <VocalFree cfg={cfg} onCfg={onCfg} onBack={() => setView(null)} />;
   }
 
-  if (levelId != null) {
-    const level = LEVELS.find((l) => l.id === levelId);
+  if (view && view.type === 'editor') {
     return (
-      <VocalSession
-        key={levelId}
-        level={level}
+      <MelodyEditor
+        key={view.melody ? view.melody.id : 'new'}
+        melody={view.melody}
         cfg={cfg}
-        onCfg={onCfg}
-        hasNext={levelId + 1 < LEVELS.length}
-        onBack={() => setLevelId(null)}
-        onNext={() => setLevelId(levelId + 1)}
-        onSaved={refresh}
+        onSave={(payload) => saveMelody(payload, view.melody)}
+        onDelete={() => removeMelody(view.melody)}
+        onBack={() => setView(null)}
       />
     );
   }
 
-  const trend = history.filter((h) => h.avg_abs_cents != null).slice(0, 30).reverse();
+  if (view && view.type === 'level') {
+    const level = view.level;
+    const i = ORDERED_LEVELS.findIndex((l) => l.id === level.id);
+    const nxt = !level.custom && i >= 0 ? ORDERED_LEVELS[i + 1] || null : null;
+    return (
+      <VocalSession
+        key={level.id}
+        level={level}
+        cfg={cfg}
+        onCfg={onCfg}
+        hasNext={!!nxt}
+        onBack={() => setView(null)}
+        onNext={() => nxt && setView({ type: 'level', level: nxt })}
+        onSaved={onAttempt}
+      />
+    );
+  }
+
+  const passedCount = ORDERED_LEVELS.filter((l) => stars(l.id) >= 1).length;
+  const initialStats = Number(localStorage.getItem('vocal_stats_sel')) || ORDERED_LEVELS[0].id;
 
   return (
     <div className="screen">
       <button className="back-btn" onClick={onBack}>‹ Назад</button>
       <h2>Вокал — интонирование</h2>
       <p className="muted" style={{ marginTop: 4 }}>
-        Всего очков: <b style={{ color: '#fff' }}>{progress.total_points}</b> · пройдено уровней: {LEVELS.filter((l) => stars(l.id) >= 1).length}/{LEVELS.length}
+        Всего очков: <b style={{ color: '#fff' }}>{progress.total_points}</b> · пройдено уровней: {passedCount}/{ORDERED_LEVELS.length} · своих мелодий: {melodies.length}
       </p>
 
-      <button className="card-btn" style={{ marginTop: 14 }} onClick={() => setLevelId('free')}>
+      <button className="card-btn" style={{ marginTop: 14 }} onClick={() => setView('free')}>
         <span>
           🎹 Свободный режим
           <span className="muted" style={{ display: 'block', marginTop: 3 }}>Вся клавиатура: пой и смотри, какую ноту берёшь, измерь свой диапазон</span>
@@ -73,19 +150,19 @@ export default function Vocal({ onBack }) {
       </button>
 
       <details className="vocal-details" style={{ marginTop: 6 }}>
-        <summary>Настройки (тоника, звук, октава, непрерывный режим, микрофон)</summary>
+        <summary>Настройки (тоника, звук, режим теста, октава, непрерывный режим, микрофон)</summary>
         <VocalSettings cfg={cfg} onCfg={onCfg} />
       </details>
 
-      <div className="section-title">Уровни</div>
-      {LEVELS.map((l) => {
-        const open = unlocked(l.id);
+      <div className="section-title">Уровни — по нарастанию сложности</div>
+      {ORDERED_LEVELS.map((l, i) => {
+        const open = unlocked(i);
         const p = progress.levels[l.id];
         return (
-          <button key={l.id} className="card-btn" disabled={!open} style={{ opacity: open ? 1 : 0.4 }} onClick={() => setLevelId(l.id)}>
+          <button key={l.id} className="card-btn" disabled={!open} style={{ opacity: open ? 1 : 0.4 }} onClick={() => setView({ type: 'level', level: l })}>
             <span>
-              {l.id}. {l.name}
-              <span className="muted" style={{ display: 'block', marginTop: 3 }}>{l.desc} · ±{l.tol}¢</span>
+              {levelNumber(l)}. {l.name}
+              <span className="muted" style={{ display: 'block', marginTop: 3 }}>{l.desc}</span>
             </span>
             <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
               {open ? (
@@ -98,37 +175,39 @@ export default function Vocal({ onBack }) {
           </button>
         );
       })}
-      <p className="muted">Следующий уровень открывается после получения хотя бы одной звезды на предыдущем.</p>
+      <p className="muted">Следующий уровень открывается после первой звезды на предыдущем.</p>
 
-      <div className="section-title">Динамика</div>
-      {trend.length < 2 ? (
-        <p className="muted">Пройди хотя бы два теста — здесь появится график средней ошибки по времени.</p>
-      ) : (
-        <Trend values={trend.map((h) => h.avg_abs_cents)} />
-      )}
-      {history.slice(0, 6).map((h) => (
-        <div key={h.id} className="vocal-hist">
-          <span>{new Date(h.created_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
-          <span>ур. {h.level_id} · {'★'.repeat(h.stars)}{'☆'.repeat(3 - h.stars)}</span>
-          <span>{h.avg_abs_cents == null ? '—' : Math.round(h.avg_abs_cents) + '¢'} · +{h.score}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
+      <div className="section-title">Мои мелодии</div>
+      {error && <p className="vocal-error">{error}</p>}
+      {melodies.map((m) => {
+        const lid = 1000 + m.id;
+        const p = progress.levels[lid];
+        return (
+          <div key={m.id} className="row" style={{ marginBottom: 8, alignItems: 'stretch' }}>
+            <button className="card-btn" style={{ marginBottom: 0 }} disabled={busy} onClick={() => openMelody(m)}>
+              <span>
+                {m.name}
+                <span className="muted" style={{ display: 'block', marginTop: 3 }}>{m.note_count} нот · {Math.round(m.bpm)} BPM</span>
+              </span>
+              <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                <span>{'★'.repeat(stars(lid))}{'☆'.repeat(3 - stars(lid))}</span>
+                <span className="muted" style={{ display: 'block', marginTop: 3 }}>{p ? `рекорд ${p.best_score}` : 'не пройдена'}</span>
+              </span>
+            </button>
+            <button className="pill" style={{ flex: '0 0 90px', textAlign: 'center', margin: 0 }} disabled={busy} onClick={() => editMelody(m)}>✎ Изменить</button>
+          </div>
+        );
+      })}
+      <button className="card-btn" onClick={() => setView({ type: 'editor', melody: null })}>
+        <span>
+          ➕ Новая мелодия
+          <span className="muted" style={{ display: 'block', marginTop: 3 }}>Нарисовать в редакторе, загрузить MIDI, записать с MIDI-клавиатуры или превратить запись вокала в ноты</span>
+        </span>
+        <span className="muted">›</span>
+      </button>
 
-// Средняя ошибка по тестам (чем ниже линия, тем точнее пение)
-function Trend({ values }) {
-  const w = 300, h = 70, max = Math.max(50, ...values);
-  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / max) * (h - 6) - 3}`).join(' ');
-  return (
-    <div className="card" style={{ padding: 10 }}>
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ width: '100%', height: 70, display: 'block' }}>
-        <polyline points={pts} fill="none" stroke="#fff" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <p className="muted" style={{ marginTop: 6 }}>
-        Средняя ошибка за тест, последние {values.length}: сейчас {Math.round(values[values.length - 1])}¢ (было {Math.round(values[0])}¢). Ниже — точнее.
-      </p>
+      <div className="section-title">Статистика</div>
+      <VocalStats levels={ORDERED_LEVELS} melodies={melodies} getMelody={getMelody} initialId={initialStats} />
     </div>
   );
 }

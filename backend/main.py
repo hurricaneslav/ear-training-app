@@ -1,10 +1,10 @@
 import os
 import json
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
 import asyncpg
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
@@ -47,9 +47,43 @@ async def init_db(p: asyncpg.Pool):
                 notes TEXT NOT NULL DEFAULT '[]'
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS vocal_melodies (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                name TEXT NOT NULL,
+                bpm DOUBLE PRECISION NOT NULL,
+                beats DOUBLE PRECISION NOT NULL,
+                tol INTEGER NOT NULL DEFAULT 40,
+                notes TEXT NOT NULL DEFAULT '[]',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        await conn.execute("ALTER TABLE vocal_melodies ADD COLUMN IF NOT EXISTS note_count INTEGER NOT NULL DEFAULT 0")
+        await conn.execute("CREATE INDEX IF NOT EXISTS vocal_melodies_user_idx ON vocal_melodies (user_id)")
+        # Статистика по нотам хранится агрегатами (одна строка на ноту упражнения, а не на каждую попытку):
+        # размер таблицы не растёт, сколько бы раз ни проходили упражнение.
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS vocal_note_stats (
+                user_id BIGINT NOT NULL,
+                level_id INTEGER NOT NULL,
+                idx INTEGER NOT NULL,
+                tries INTEGER NOT NULL DEFAULT 0,
+                hits INTEGER NOT NULL DEFAULT 0,
+                measured INTEGER NOT NULL DEFAULT 0,
+                sum_err DOUBLE PRECISION NOT NULL DEFAULT 0,
+                sum_abs DOUBLE PRECISION NOT NULL DEFAULT 0,
+                sum_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, level_id, idx)
+            )
+        """)
+        await conn.execute("ALTER TABLE vocal_attempts ADD COLUMN IF NOT EXISTS accuracy DOUBLE PRECISION")
         await conn.execute(
-            "CREATE INDEX IF NOT EXISTS vocal_attempts_user_idx ON vocal_attempts (user_id, created_at DESC)"
+            "CREATE INDEX IF NOT EXISTS vocal_attempts_lvl_idx ON vocal_attempts (user_id, level_id, created_at DESC)"
         )
+        # попытки больше не хранят разбор по нотам (он уходит в агрегаты) — чистим то, что накопилось раньше
+        await conn.execute("UPDATE vocal_attempts SET notes = '[]' WHERE notes <> '[]'")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS vocal_progress (
                 user_id BIGINT NOT NULL,
@@ -187,13 +221,24 @@ async def post_answer(user_id: int, payload: AnswerPayload):
 
 # ---------- Vocal (интонирование) ----------
 
+MAX_ATTEMPTS_PER_LEVEL = 200  # старые попытки удаляются: база не растёт бесконечно
+
+
+class AttemptNote(BaseModel):
+    i: int = Field(ge=0, le=999)                              # номер ноты в упражнении
+    st: Literal["h", "c", "m", "n"]                           # попал / близко / мимо / не спето
+    e: Optional[float] = Field(default=None, ge=-1300, le=1300)  # отклонение в центах
+    sc: float = Field(default=0, ge=0, le=1)                  # точность ноты 0..1
+
+
 class VocalAttemptPayload(BaseModel):
-    level_id: int = Field(ge=0, le=99)
-    score: int = Field(ge=0, le=10000)
+    level_id: int = Field(ge=0, le=100_000_000)  # 0..99 — встроенные уровни, 1000+ — свои мелодии
+    score: int = Field(ge=0, le=100000)
     stars: int = Field(ge=0, le=3)
     hit_rate: float = Field(ge=0, le=1)
-    avg_abs_cents: Optional[float] = Field(default=None, ge=0, le=1200)
-    notes: list[dict] = Field(default_factory=list, max_length=64)
+    accuracy: Optional[float] = Field(default=None, ge=0, le=1)
+    avg_abs_cents: Optional[float] = Field(default=None, ge=0, le=1300)
+    notes: list[AttemptNote] = Field(default_factory=list, max_length=1000)
 
 
 @app.post("/api/{user_id}/vocal/attempt")
@@ -202,16 +247,11 @@ async def post_vocal_attempt(user_id: int, payload: VocalAttemptPayload):
         async with conn.transaction():
             await conn.execute(
                 """
-                INSERT INTO vocal_attempts (user_id, level_id, score, stars, hit_rate, avg_abs_cents, notes)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO vocal_attempts (user_id, level_id, score, stars, hit_rate, accuracy, avg_abs_cents, notes)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, '[]')
                 """,
-                user_id,
-                payload.level_id,
-                payload.score,
-                payload.stars,
-                payload.hit_rate,
-                payload.avg_abs_cents,
-                json.dumps(payload.notes),
+                user_id, payload.level_id, payload.score, payload.stars,
+                payload.hit_rate, payload.accuracy, payload.avg_abs_cents,
             )
             await conn.execute(
                 """
@@ -222,12 +262,77 @@ async def post_vocal_attempt(user_id: int, payload: VocalAttemptPayload):
                     best_stars = GREATEST(vocal_progress.best_stars, EXCLUDED.best_stars),
                     attempts = vocal_progress.attempts + 1
                 """,
-                user_id,
-                payload.level_id,
-                payload.score,
-                payload.stars,
+                user_id, payload.level_id, payload.score, payload.stars,
+            )
+            if payload.notes:
+                await conn.executemany(
+                    """
+                    INSERT INTO vocal_note_stats (user_id, level_id, idx, tries, hits, measured, sum_err, sum_abs, sum_score)
+                    VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8)
+                    ON CONFLICT (user_id, level_id, idx) DO UPDATE SET
+                        tries = vocal_note_stats.tries + 1,
+                        hits = vocal_note_stats.hits + EXCLUDED.hits,
+                        measured = vocal_note_stats.measured + EXCLUDED.measured,
+                        sum_err = vocal_note_stats.sum_err + EXCLUDED.sum_err,
+                        sum_abs = vocal_note_stats.sum_abs + EXCLUDED.sum_abs,
+                        sum_score = vocal_note_stats.sum_score + EXCLUDED.sum_score
+                    """,
+                    [
+                        (
+                            user_id, payload.level_id, n.i,
+                            1 if n.st == "h" else 0,
+                            0 if n.e is None else 1,
+                            n.e or 0.0, abs(n.e or 0.0), n.sc,
+                        )
+                        for n in payload.notes
+                    ],
+                )
+            # храним только последние N попыток на упражнение
+            await conn.execute(
+                """
+                DELETE FROM vocal_attempts WHERE id IN (
+                    SELECT id FROM vocal_attempts WHERE user_id = $1 AND level_id = $2
+                    ORDER BY created_at DESC, id DESC OFFSET $3
+                )
+                """,
+                user_id, payload.level_id, MAX_ATTEMPTS_PER_LEVEL,
             )
     return {"ok": True}
+
+
+@app.get("/api/{user_id}/vocal/stats")
+async def get_vocal_stats(user_id: int, level_id: int):
+    """Динамика и разбор по нотам одного упражнения (запрашивается, только когда открыли статистику)."""
+    async with pool.acquire() as conn:
+        att = await conn.fetch(
+            """
+            SELECT created_at, hit_rate, accuracy, avg_abs_cents, stars, score
+            FROM vocal_attempts WHERE user_id = $1 AND level_id = $2
+            ORDER BY created_at DESC, id DESC LIMIT $3
+            """,
+            user_id, level_id, MAX_ATTEMPTS_PER_LEVEL,
+        )
+        notes = await conn.fetch(
+            """
+            SELECT idx, tries, hits, measured, sum_err, sum_abs, sum_score
+            FROM vocal_note_stats WHERE user_id = $1 AND level_id = $2 ORDER BY idx
+            """,
+            user_id, level_id,
+        )
+    return {
+        "attempts": [
+            {
+                "t": r["created_at"].isoformat(),
+                "hit": r["hit_rate"],
+                "acc": r["accuracy"],
+                "err": r["avg_abs_cents"],
+                "stars": r["stars"],
+                "score": r["score"],
+            }
+            for r in reversed(att)  # от старых к новым — удобно рисовать график
+        ],
+        "notes": [dict(r) for r in notes],
+    }
 
 
 @app.get("/api/{user_id}/vocal/progress")
@@ -249,31 +354,117 @@ async def get_vocal_progress(user_id: int):
     return {"levels": levels, "total_points": sum(r["best_score"] for r in rows)}
 
 
-@app.get("/api/{user_id}/vocal/history")
-async def get_vocal_history(user_id: int, limit: int = 50):
-    limit = max(1, min(limit, 200))
+# ---------- Свои мелодии ----------
+
+class MelodyNote(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=32)
+    midi: int = Field(ge=0, le=127)
+    start: float = Field(ge=0, le=2048)
+    dur: float = Field(gt=0, le=512)
+
+
+class MelodyPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    bpm: float = Field(ge=20, le=300)
+    beats: float = Field(ge=1, le=2048)
+    tol: int = Field(default=40, ge=10, le=100)
+    notes: list[MelodyNote] = Field(default_factory=list, max_length=1000)
+
+
+def melody_row(r, with_notes=True):
+    row = {
+        "id": r["id"],
+        "name": r["name"],
+        "bpm": r["bpm"],
+        "beats": r["beats"],
+        "tol": r["tol"],
+        "note_count": r["note_count"],
+    }
+    if with_notes:
+        row["notes"] = json.loads(r["notes"])
+    return row
+
+
+async def wipe_melody_stats(conn, user_id: int, melody_id: int):
+    """Статистика привязана к нотам мелодии — при изменении нот или удалении она теряет смысл."""
+    lid = 1000 + melody_id
+    for table in ("vocal_note_stats", "vocal_attempts", "vocal_progress"):
+        await conn.execute(f"DELETE FROM {table} WHERE user_id = $1 AND level_id = $2", user_id, lid)
+
+
+def notes_signature(notes):
+    return [(n["midi"], round(n["start"], 3), round(n["dur"], 3)) for n in sorted(notes, key=lambda n: (n["start"], n["midi"]))]
+
+
+@app.get("/api/{user_id}/vocal/melodies")
+async def list_melodies(user_id: int):
+    """Только описание мелодий (без нот) — список открывается дёшево; ноты берутся при открытии конкретной."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """
-            SELECT id, level_id, created_at, score, stars, hit_rate, avg_abs_cents
-            FROM vocal_attempts WHERE user_id = $1
-            ORDER BY created_at DESC LIMIT $2
-            """,
+            "SELECT id, name, bpm, beats, tol, note_count FROM vocal_melodies WHERE user_id = $1 ORDER BY created_at ASC",
             user_id,
-            limit,
         )
-    return [
-        {
-            "id": r["id"],
-            "level_id": r["level_id"],
-            "created_at": r["created_at"].isoformat(),
-            "score": r["score"],
-            "stars": r["stars"],
-            "hit_rate": r["hit_rate"],
-            "avg_abs_cents": r["avg_abs_cents"],
-        }
-        for r in rows
-    ]
+    return [melody_row(r, with_notes=False) for r in rows]
+
+
+@app.get("/api/{user_id}/vocal/melodies/{melody_id}")
+async def get_melody(user_id: int, melody_id: int):
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM vocal_melodies WHERE id = $1 AND user_id = $2", melody_id, user_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Melody not found")
+    return melody_row(row)
+
+
+@app.post("/api/{user_id}/vocal/melodies")
+async def create_melody(user_id: int, payload: MelodyPayload):
+    async with pool.acquire() as conn:
+        count = await conn.fetchval("SELECT COUNT(*) FROM vocal_melodies WHERE user_id = $1", user_id)
+        if count >= 200:
+            raise HTTPException(status_code=400, detail="Too many melodies (limit 200)")
+        row = await conn.fetchrow(
+            """
+            INSERT INTO vocal_melodies (user_id, name, bpm, beats, tol, notes, note_count)
+            VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
+            """,
+            user_id, payload.name, payload.bpm, payload.beats, payload.tol,
+            json.dumps([n.model_dump() for n in payload.notes]), len(payload.notes),
+        )
+    return melody_row(row)
+
+
+@app.put("/api/{user_id}/vocal/melodies/{melody_id}")
+async def update_melody(user_id: int, melody_id: int, payload: MelodyPayload):
+    new_notes = [n.model_dump() for n in payload.notes]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            old = await conn.fetchrow("SELECT notes FROM vocal_melodies WHERE id = $1 AND user_id = $2", melody_id, user_id)
+            if not old:
+                raise HTTPException(status_code=404, detail="Melody not found")
+            row = await conn.fetchrow(
+                """
+                UPDATE vocal_melodies
+                SET name = $3, bpm = $4, beats = $5, tol = $6, notes = $7, note_count = $8, updated_at = NOW()
+                WHERE id = $1 AND user_id = $2 RETURNING *
+                """,
+                melody_id, user_id, payload.name, payload.bpm, payload.beats, payload.tol,
+                json.dumps(new_notes), len(new_notes),
+            )
+            # поменялись сами ноты (а не название/темп) — старая статистика по ним неактуальна
+            if notes_signature(json.loads(old["notes"])) != notes_signature(new_notes):
+                await wipe_melody_stats(conn, user_id, melody_id)
+    return melody_row(row)
+
+
+@app.delete("/api/{user_id}/vocal/melodies/{melody_id}")
+async def delete_melody(user_id: int, melody_id: int):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            res = await conn.execute("DELETE FROM vocal_melodies WHERE id = $1 AND user_id = $2", melody_id, user_id)
+            if res == "DELETE 0":
+                raise HTTPException(status_code=404, detail="Melody not found")
+            await wipe_melody_stats(conn, user_id, melody_id)
+    return {"ok": True}
 
 
 @app.get("/")

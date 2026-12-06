@@ -30,7 +30,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getVocalProgress: () => req(`/api/${getUserId()}/vocal/progress`),
-  getVocalHistory: () => req(`/api/${getUserId()}/vocal/history?limit=50`),
+  getVocalStats: (levelId) => req(`/api/${getUserId()}/vocal/stats?level_id=${levelId}`),
+  getMelody: (id) => req(`/api/${getUserId()}/vocal/melodies/${id}`),
+  getMelodies: () => req(`/api/${getUserId()}/vocal/melodies`),
+  createMelody: (m) => req(`/api/${getUserId()}/vocal/melodies`, { method: 'POST', body: JSON.stringify(m) }),
+  updateMelody: (id, m) => req(`/api/${getUserId()}/vocal/melodies/${id}`, { method: 'PUT', body: JSON.stringify(m) }),
+  deleteMelody: (id) => req(`/api/${getUserId()}/vocal/melodies/${id}`, { method: 'DELETE' }),
   postVocalAttempt: (payload) =>
     req(`/api/${getUserId()}/vocal/attempt`, {
       method: 'POST',

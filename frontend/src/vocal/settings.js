@@ -1,7 +1,8 @@
 // Настройки раздела «Вокал»: значения по умолчанию, хранение и автосдвиг тональности.
 export const DEFAULT_CFG = {
   tonic: 48,            // MIDI тоники (C3)
-  singAlong: true,      // играть мелодию во время теста (в наушниках)
+  testMode: 'along',    // 'along' — подпевать | 'listenFirst' — сначала фраза целиком, потом сам | 'memory' — только тоника
+  showDegrees: true,    // подписывать ступень на блоках нот
   octave: 'any',        // 'any' — октава не важна, 'exact' — нота должна быть в той же октаве
   continuous: false,    // непрерывный режим: раунд за раундом без перезапуска
   autoKey: 'fixed',     // 'fixed' | 'up' | 'down' | 'bounce' — как меняется тоника между раундами
@@ -23,15 +24,21 @@ const KEY = 'vocal_cfg';
 export function loadCfg() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...DEFAULT_CFG, ...JSON.parse(raw) };
-    // миграция со старых ключей версии 0.2
-    const t = localStorage.getItem('vocal_tonic');
-    const s = localStorage.getItem('vocal_sing_along');
-    return {
-      ...DEFAULT_CFG,
-      ...(t != null ? { tonic: JSON.parse(t) } : {}),
-      ...(s != null ? { singAlong: JSON.parse(s) } : {}),
-    };
+    let cfg = { ...DEFAULT_CFG };
+    if (raw) {
+      const saved = JSON.parse(raw);
+      cfg = { ...cfg, ...saved };
+      // миграция: раньше был переключатель «подпевать / по памяти»
+      if (saved.testMode == null && saved.singAlong != null) cfg.testMode = saved.singAlong ? 'along' : 'memory';
+    } else {
+      // миграция со старых ключей версии 0.2
+      const t = localStorage.getItem('vocal_tonic');
+      const sa = localStorage.getItem('vocal_sing_along');
+      if (t != null) cfg.tonic = JSON.parse(t);
+      if (sa != null) cfg.testMode = JSON.parse(sa) ? 'along' : 'memory';
+    }
+    delete cfg.singAlong;
+    return cfg;
   } catch (e) {
     return { ...DEFAULT_CFG };
   }

@@ -292,3 +292,33 @@ button {
   .vocal-split { grid-template-columns: 1fr; }
   .vocal-side .vocal-details { margin-top: 12px; }
 }
+
+/* ---- Вокал: лента участка, статистика ---- */
+.vocal-strip { width: 100%; height: 54px; display: block; border: 1px solid #222; background: #080808; cursor: crosshair; touch-action: none; }
+.vocal-section-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 10px; font-size: 13px; }
+.vocal-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+.vocal-kpis > div { border: 1px solid #222; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.vocal-kpis b { font-size: 22px; font-weight: 500; }
+.vocal-kpis span { font-size: 11px; color: #777; line-height: 1.3; }
+.vocal-notetable { display: flex; flex-direction: column; gap: 4px; }
+.vocal-noterow { display: grid; grid-template-columns: 28px 36px 1fr 100px 130px; gap: 8px; align-items: center; font-size: 13px; padding: 4px 6px; border: 1px solid transparent; }
+.vocal-noterow.weak { border-color: #ef4444; }
+.vocal-noteno { color: #666; }
+.vocal-notedeg { color: #fff; font-weight: 600; }
+.vocal-notebar { height: 6px; background: #1a1a1a; display: block; }
+.vocal-notebar i { display: block; height: 100%; background: #fff; }
+.vocal-notepct { text-align: right; }
+.vocal-notebias { color: #777; font-size: 12px; }
+@media (max-width: 640px) { .vocal-kpis { grid-template-columns: repeat(2, 1fr); } .vocal-noterow { grid-template-columns: 24px 32px 1fr 90px; } .vocal-notebias { display: none; } }
+
+/* ---- Редактор мелодий ---- */
+.me-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 10px; }
+.me-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #888; }
+.me-grow { flex: 1; min-width: 180px; }
+.me-zoom { margin-left: auto; min-width: 140px; }
+.me-input { background: #000; color: #fff; border: 1px solid #333; padding: 8px 10px; font-size: 14px; min-width: 80px; }
+.me-btn-file { border: 1px solid #333; padding: 9px 14px; font-size: 14px; cursor: pointer; display: inline-block; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-btn-file input { display: none; }
+.me-scroll { display: flex; overflow: auto; max-height: 480px; border: 1px solid #222; background: #000; }
+.me-keys { position: sticky; left: 0; z-index: 2; flex: none; cursor: pointer; }
+.me-grid { flex: none; cursor: crosshair; touch-action: none; }

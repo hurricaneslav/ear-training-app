@@ -12,6 +12,18 @@ const thirds = (s) => {
   return out;
 };
 
+// Аккорды по ступеням 7-ступенной гаммы: строим терциями внутри самой гаммы.
+// size 3 — трезвучия (C-E-G, D-F-A, E-G-B …), size 4 — септаккорды (C-E-G-B, D-F-A-C …).
+const MAJOR7 = MAJOR.slice(0, 7);
+const MINOR7 = MINOR.slice(0, 7);
+export function chordsByDegree(scale7, size) {
+  const ext = [...scale7, ...scale7.map((x) => x + 12), ...scale7.map((x) => x + 24)];
+  return scale7.map((_, i) => Array.from({ length: size }, (__, k) => ext[i + 2 * k]));
+}
+// каждый аккорд поётся по нотам вверх; последняя нота чуть длиннее — между аккордами слышна граница
+const arpeggios = (chords) => chords.flatMap((ch) => ch.map((x, i) => (i === ch.length - 1 ? [x, 1.5] : x)));
+
+// id уровней постоянные (по ним хранится прогресс), порядок в списке задаёт LEVEL_ORDER.
 // tol — допуск в центах (нота засчитывается «попал»), pass — доля попаданий для прохождения
 export const LEVELS = [
   { id: 0, name: 'Разминка', desc: 'Тоника, терция, квинта', tol: 50, bpm: 60, notes: [0, 4, 7, 4, 0] },
@@ -28,12 +40,38 @@ export const LEVELS = [
   { id: 11, name: 'Мелодия II', desc: 'Скачок на октаву и спуск', tol: 28, bpm: 88, notes: [0, 4, 7, 12, 11, 9, 7, 5, 4, 2, [0, 2]] },
   { id: 12, name: 'Хроматика туда-обратно', desc: 'Октава по полутонам', tol: 25, bpm: 88, notes: upDown(CHROM) },
   { id: 13, name: 'Мелодия III', desc: 'Скачки и спуски', tol: 25, bpm: 92, notes: [0, 7, 5, 9, 7, 12, 11, 7, 4, 5, 2, [0, 2]] },
+
+  { id: 14, name: 'Трезвучия мажора', desc: 'По ступеням: C-E-G, D-F-A, E-G-B …', tol: 40, bpm: 84, notes: arpeggios(chordsByDegree(MAJOR7, 3)) },
+  { id: 15, name: 'Трезвучия минора', desc: 'Натуральный минор по ступеням', tol: 35, bpm: 84, notes: arpeggios(chordsByDegree(MINOR7, 3)) },
+  { id: 16, name: 'Септаккорды мажора', desc: 'По ступеням: Cmaj7, Dm7, Em7, Fmaj7, G7 …', tol: 30, bpm: 84, notes: arpeggios(chordsByDegree(MAJOR7, 4)) },
+  { id: 17, name: 'Септаккорды минора', desc: 'Натуральный минор по ступеням', tol: 28, bpm: 84, notes: arpeggios(chordsByDegree(MINOR7, 4)) },
 ];
+
+// Порядок в списке — по нарастанию сложности (аккорды вклинены между мелодиями и гаммами)
+export const LEVEL_ORDER = [0, 1, 2, 3, 4, 14, 5, 6, 15, 7, 8, 9, 10, 16, 11, 17, 12, 13];
+export const ORDERED_LEVELS = LEVEL_ORDER.map((id) => LEVELS.find((l) => l.id === id));
+export const levelNumber = (level) => LEVEL_ORDER.indexOf(level.id) + 1; // 0 — не встроенный уровень
+
+// Ступень относительно тоники: 1, ♭2, 2, ♭3, 3, 4, ♯4, 5, ♭6, 6, ♭7, 7.
+// ' — октавой выше (1' = октава), запятая — октавой ниже.
+const DEG = ['1', '♭2', '2', '♭3', '3', '4', '♯4', '5', '♭6', '6', '♭7', '7'];
+export function degreeLabel(semi) {
+  const oct = Math.floor(semi / 12);
+  const d = DEG[((semi % 12) + 12) % 12];
+  return oct > 0 ? d + "'".repeat(oct) : oct < 0 ? d + ','.repeat(-oct) : d;
+}
 
 // Строит ноты уровня: время в секундах от начала мелодии.
 // tempo — процент от штатного темпа уровня (100 = как задумано).
+// У своих мелодий вместо notes задан events: [{ semi, start, beats }] — с паузами и точными таймингами.
 export function buildMelody(level, tonicMidi, tempo = 100) {
   const beat = 60 / (level.bpm * (tempo / 100));
+  if (level.events) {
+    return level.events.map((e) => ({
+      midi: tonicMidi + e.semi, semi: e.semi,
+      start: e.start * beat, end: (e.start + e.beats) * beat, dur: e.beats * beat,
+    }));
+  }
   let t = 0;
   return level.notes.map((n) => {
     const [semi, beats] = Array.isArray(n) ? n : [n, 1];
@@ -42,4 +80,12 @@ export function buildMelody(level, tonicMidi, tempo = 100) {
     t += dur;
     return note;
   });
+}
+
+// Участок мелодии (ноты from..to включительно) со сдвигом времени к нулю — для тренировки куска и лупа.
+export function sliceMelody(notes, from, to) {
+  const part = notes.slice(from, to + 1);
+  if (!part.length) return part;
+  const t0 = part[0].start;
+  return part.map((n) => ({ ...n, start: n.start - t0, end: n.end - t0 }));
 }
