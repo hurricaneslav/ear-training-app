@@ -54,6 +54,7 @@ export function melodyToLevel(m) {
     name: m.name,
     desc: 'Своя мелодия',
     tol: m.tol || 40,
+    difficulty: Math.max(0, Math.round((50 - (m.tol || 40)) / 3)), // строже допуск — выше множитель очков
     bpm: m.bpm,
     root,
     events: notes.map((n) => ({ semi: n.midi - root, start: n.start, beats: n.dur })),

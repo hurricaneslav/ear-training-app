@@ -49,8 +49,10 @@ export function summarize(noteResults, level) {
 
   const passed = hitRate >= PASS_RATE;
   const stars = !passed ? 0 : accuracy >= 0.85 ? 3 : accuracy >= 0.7 ? 2 : 1;
-  // сложнее уровень — больше очков; серия попаданий даёт бонус
-  const points = Math.round((sumScore * 10 + maxStreak * 2) * (1 + 0.15 * level.id));
+  // сложнее уровень — больше очков; серия попаданий даёт бонус.
+  // difficulty — место уровня в списке по сложности (у своей мелодии — от допуска); id для этого не годится:
+  // у своих мелодий он 1000+, и очки раздувались бы в разы.
+  const points = Math.round((sumScore * 10 + maxStreak * 2) * (1 + 0.15 * (level.difficulty ?? 0)));
   return { hits, hitRate, accuracy, avgAbsErr, maxStreak, passed, stars, points };
 }
 

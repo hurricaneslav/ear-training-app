@@ -50,6 +50,7 @@ export const LEVELS = [
 // Порядок в списке — по нарастанию сложности (аккорды вклинены между мелодиями и гаммами)
 export const LEVEL_ORDER = [0, 1, 2, 3, 4, 14, 5, 6, 15, 7, 8, 9, 10, 16, 11, 17, 12, 13];
 export const ORDERED_LEVELS = LEVEL_ORDER.map((id) => LEVELS.find((l) => l.id === id));
+ORDERED_LEVELS.forEach((l, i) => { l.difficulty = i; }); // для очков: чем дальше в списке, тем выше множитель
 export const levelNumber = (level) => LEVEL_ORDER.indexOf(level.id) + 1; // 0 — не встроенный уровень
 
 // Ступень относительно тоники: 1, ♭2, 2, ♭3, 3, 4, ♯4, 5, ♭6, 6, ♭7, 7.
