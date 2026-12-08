@@ -1,13 +1,23 @@
 import os
 import json
+import hmac
+import hashlib
+import time
+from datetime import date, timedelta
+from urllib.parse import parse_qsl
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Literal, Optional
 import asyncpg
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
+# Токен бота из BotFather. Если переменная задана — запросы проверяются по подписи Telegram (initData).
+# Если не задана — всё работает как раньше, без проверки (так ничего не ломается до настройки).
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+INITDATA_MAX_AGE = 30 * 24 * 3600  # initData старше 30 дней не принимаем
 
 pool: Optional[asyncpg.Pool] = None
 
@@ -84,6 +94,14 @@ async def init_db(p: asyncpg.Pool):
         )
         # попытки больше не хранят разбор по нотам (он уходит в агрегаты) — чистим то, что накопилось раньше
         await conn.execute("UPDATE vocal_attempts SET notes = '[]' WHERE notes <> '[]'")
+        # дни, в которые были занятия (для серии «N дней подряд» и медалей): одна короткая строка на день
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS activity_days (
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                PRIMARY KEY (user_id, day)
+            )
+        """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS vocal_progress (
                 user_id BIGINT NOT NULL,
@@ -106,6 +124,43 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+def verify_init_data(init_data: str) -> Optional[int]:
+    """Проверяет подпись initData по токену бота. Возвращает Telegram user id или None."""
+    try:
+        data = dict(parse_qsl(init_data, keep_blank_values=True))
+        got = data.pop("hash", None)
+        if not got:
+            return None
+        check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calc, got):
+            return None
+        if time.time() - int(data.get("auth_date", "0")) > INITDATA_MAX_AGE:
+            return None
+        return int(json.loads(data["user"])["id"])
+    except Exception:
+        return None
+
+
+# Проверка личности: добавляется ДО CORS, чтобы ответы 401 тоже получали CORS-заголовки.
+# user_id = 0 — гостевой профиль для открытия вне Telegram (в браузере); он не проверяется, как и раньше.
+@app.middleware("http")
+async def check_telegram_user(request: Request, call_next):
+    if BOT_TOKEN and request.method != "OPTIONS":
+        parts = request.url.path.split("/")  # ['', 'api', '<user_id>', ...]
+        if len(parts) >= 3 and parts[1] == "api":
+            try:
+                uid = int(parts[2])
+            except ValueError:
+                uid = None
+            if uid not in (None, 0):
+                if verify_init_data(request.headers.get("x-telegram-init-data", "")) != uid:
+                    return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -465,6 +520,56 @@ async def delete_melody(user_id: int, melody_id: int):
                 raise HTTPException(status_code=404, detail="Melody not found")
             await wipe_melody_stats(conn, user_id, melody_id)
     return {"ok": True}
+
+
+
+# ---------- Activity / streak ----------
+
+class ActivityPayload(BaseModel):
+    day: str  # YYYY-MM-DD по местному времени пользователя
+
+
+@app.post("/api/{user_id}/activity")
+async def post_activity(user_id: int, payload: ActivityPayload):
+    try:
+        d = date.fromisoformat(payload.day)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="bad day")
+    # дата берётся с устройства; допускаем разницу в сутки (часовые пояса), чтобы нельзя было «нарисовать» серию
+    if abs((d - date.today()).days) > 1:
+        raise HTTPException(status_code=400, detail="day out of range")
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO activity_days (user_id, day) VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, d
+        )
+    return {"ok": True}
+
+
+@app.get("/api/{user_id}/activity")
+async def get_activity(user_id: int, today: str):
+    try:
+        t = date.fromisoformat(today)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="bad today")
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT day FROM activity_days WHERE user_id = $1 ORDER BY day", user_id)
+    days = [r["day"] for r in rows]
+    have = set(days)
+    # текущая серия: считаем назад от сегодня; если сегодня ещё не занимался, серия жива, пока не кончился день
+    cur_end = t if t in have else (t - timedelta(days=1) if (t - timedelta(days=1)) in have else None)
+    current = 0
+    if cur_end is not None:
+        d = cur_end
+        while d in have:
+            current += 1
+            d -= timedelta(days=1)
+    best = run = 0
+    prev = None
+    for d in days:
+        run = run + 1 if prev is not None and (d - prev).days == 1 else 1
+        best = max(best, run)
+        prev = d
+    return {"current": current, "best": best, "total": len(days), "today_done": t in have}
 
 
 @app.get("/")

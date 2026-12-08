@@ -9,6 +9,7 @@ import { scoreNote, summarize } from '../vocal/scoring.js';
 import { nextTonic, volToGain } from '../vocal/settings.js';
 import VocalSettings, { SoundControls, SensControl, TONIC_MIN, TONIC_MAX } from './VocalSettings.jsx';
 import { api } from '../api.js';
+import { markActivity } from '../streak.js';
 
 const MEL0 = 2.4;       // сек: сначала играет тоника, потом начинается мелодия
 const GAP2 = 2.0;       // сек между «слушаю фразу» и «повторяю» в режиме «сначала фраза»
@@ -45,7 +46,8 @@ function makeRound({ level, tonic, octave, tempo, section, mode }) {
   };
 }
 
-export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNext, onSaved }) {
+// practice: режим «Практика» — раунды идут как обычно, но ничего не пишется (ни очки, ни статистика, ни прогресс)
+export default function VocalSession({ level, cfg, onCfg, practice = false, hasNext, onBack, onNext, onSaved }) {
   const [phase, setPhase] = useState('idle'); // idle | listen | test | wait | result
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -306,11 +308,13 @@ export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNex
     run.scored = results;
     const cv = canvasRef.current;
     if (cv) draw(round.end, run, { nowY: 36, px: Math.max(20, (cv.clientHeight - 70) / round.end) });
-    setResult({ ...summary, tonic: round.tonic, names: round.notes.map((n) => midiName(n.midi)), partial: round.partial });
-    setRounds((rs) => [...rs.slice(-7), { n: roundNoRef.current, tonic: round.tonic, stars: summary.stars, points: summary.points, hit: summary.hitRate, avg: summary.avgAbsErr, partial: round.partial }]);
+    setResult({ ...summary, tonic: round.tonic, names: round.notes.map((n) => midiName(n.midi)), partial: round.partial, practice });
+    setRounds((rs) => [...rs.slice(-7), { n: roundNoRef.current, tonic: round.tonic, stars: summary.stars, points: summary.points, hit: summary.hitRate, avg: summary.avgAbsErr, partial: round.partial, practice }]);
 
-    // Статистика: одна короткая запись на раунд. Тренировка участка в зачёт не идёт.
-    if (!round.partial) {
+    markActivity(); // любой завершённый раунд (и практика тоже) засчитывается в серию дней подряд
+
+    // Статистика: одна короткая запись на раунд. Тренировка участка и режим «Практика» в зачёт не идут.
+    if (!round.partial && !practice) {
       api.postVocalAttempt({
         level_id: level.id,
         score: summary.points,
@@ -357,7 +361,7 @@ export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNex
 
   const busy = phase === 'listen' || phase === 'test' || phase === 'wait';
   const shift = (d) => onCfg({ tonic: Math.max(TONIC_MIN, Math.min(TONIC_MAX, cfg.tonic + d)) });
-  const seriesPoints = rounds.reduce((a, r) => a + (r.partial ? 0 : r.points), 0);
+  const seriesPoints = rounds.reduce((a, r) => a + (r.partial || r.practice ? 0 : r.points), 0);
   const stripNotes = useMemo(() => buildMelody(level, cfg.tonic, 100), [level, cfg.tonic]);
   const title = level.custom ? level.name : `${levelNumber(level)}. ${level.name}`;
 
@@ -365,6 +369,9 @@ export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNex
     <div className="screen">
       <button className="back-btn" onClick={() => { stopNow(); onBack(); }}>‹ К уровням</button>
       <h2>{title}</h2>
+      {practice && (
+        <p className="practice-badge">🎯 Практика — очки, звёзды и статистика не записываются</p>
+      )}
       <p className="muted" style={{ marginBottom: 12 }}>
         {level.desc} · допуск ±{level.tol}¢ · {cfg.octave === 'exact' ? 'октава важна' : 'октава любая'} · {MODE_TEXT[cfg.testMode]}
       </p>
@@ -414,12 +421,12 @@ export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNex
 
           {rounds.length > 0 && (
             <div className="card" style={{ marginTop: 12 }}>
-              <div className="section-title" style={{ marginTop: 0 }}>Серия · {seriesPoints} очков</div>
+              <div className="section-title" style={{ marginTop: 0 }}>{practice ? 'Серия · практика' : `Серия · ${seriesPoints} очков`}</div>
               {rounds.map((r) => (
                 <div key={r.n} className="vocal-hist">
                   <span>Раунд {r.n} · {midiName(r.tonic)}{r.partial ? ' · участок' : ''}</span>
-                  <span>{'★'.repeat(r.stars)}{'☆'.repeat(3 - r.stars)}</span>
-                  <span>{Math.round(r.hit * 100)}% ({r.avg == null ? '—' : Math.round(r.avg) + '¢'}) · +{r.points}</span>
+                  {practice ? <span /> : <span>{'★'.repeat(r.stars)}{'☆'.repeat(3 - r.stars)}</span>}
+                  <span>{Math.round(r.hit * 100)}% ({r.avg == null ? '—' : Math.round(r.avg) + '¢'}){practice ? '' : ` · +${r.points}`}</span>
                 </div>
               ))}
             </div>
@@ -427,12 +434,16 @@ export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNex
 
           {result && (
             <div className="card" style={{ marginTop: 14 }}>
-              <div style={{ fontSize: 22, marginBottom: 6 }}>
-                {'★'.repeat(result.stars)}{'☆'.repeat(3 - result.stars)}{' '}
-                {result.passed ? 'Раунд пройден' : 'Не пройдено — нужно ≥ 60% попаданий'}
-              </div>
+              {result.practice ? (
+                <div style={{ fontSize: 22, marginBottom: 6 }}>🎯 Практика · попали {Math.round(result.hitRate * 100)}%</div>
+              ) : (
+                <div style={{ fontSize: 22, marginBottom: 6 }}>
+                  {'★'.repeat(result.stars)}{'☆'.repeat(3 - result.stars)}{' '}
+                  {result.passed ? 'Раунд пройден' : 'Не пройдено — нужно ≥ 60% попаданий'}
+                </div>
+              )}
               <p>
-                +{result.points} очков · попали {result.hits} из {result.names.length} нот ({Math.round(result.hitRate * 100)}%) · точность {Math.round(result.accuracy * 100)}% (ср. ошибка {result.avgAbsErr == null ? '—' : Math.round(result.avgAbsErr) + '¢'}) · серия {result.maxStreak}
+                {result.practice ? '' : `+${result.points} очков · `}попали {result.hits} из {result.names.length} нот ({Math.round(result.hitRate * 100)}%) · точность {Math.round(result.accuracy * 100)}% (ср. ошибка {result.avgAbsErr == null ? '—' : Math.round(result.avgAbsErr) + '¢'}) · серия {result.maxStreak}
               </p>
               <div className="vocal-notes">
                 {result.notes.map((r, i) => (
@@ -444,11 +455,12 @@ export default function VocalSession({ level, cfg, onCfg, hasNext, onBack, onNex
               <p className="muted" style={{ marginTop: 6 }}>
                 У каждой ноты: точность в % (в скобках — отклонение: + выше ноты, − ниже; 100¢ = полутон).
                 {result.partial && ' Это тренировка участка — в статистику не идёт.'}
+                {result.practice && ' Режим практики — в статистику не идёт.'}
               </p>
               {phase === 'result' && (
                 <div className="row" style={{ marginTop: 10 }}>
                   <button className="big-btn" style={{ marginTop: 0 }} onClick={onTest}>Ещё раз</button>
-                  {result.passed && hasNext && !result.partial && (
+                  {result.passed && hasNext && !result.partial && !result.practice && (
                     <button className="big-btn primary" style={{ marginTop: 0 }} onClick={onNext}>Следующий ›</button>
                   )}
                 </div>

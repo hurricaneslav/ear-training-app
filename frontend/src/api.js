@@ -6,11 +6,13 @@ function getUserId() {
   return id || 0; // 0 = dev/browser fallback
 }
 
+// Подпись Telegram (initData): по ней сервер убеждается, что запрос идёт именно от этого пользователя.
+// Вне Telegram (обычный браузер) подписи нет — это гостевой профиль с id 0.
 async function req(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
+  const headers = { 'Content-Type': 'application/json' };
+  const initData = window.Telegram?.WebApp?.initData;
+  if (initData) headers['X-Telegram-Init-Data'] = initData;
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (!res.ok) throw new Error(`API error ${res.status}: ${await res.text()}`);
   return res.json();
 }
@@ -29,6 +31,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  postActivity: (day) =>
+    req(`/api/${getUserId()}/activity`, { method: 'POST', body: JSON.stringify({ day }) }),
+  getActivity: (today) => req(`/api/${getUserId()}/activity?today=${today}`),
   getVocalProgress: () => req(`/api/${getUserId()}/vocal/progress`),
   getVocalStats: (levelId) => req(`/api/${getUserId()}/vocal/stats?level_id=${levelId}`),
   getMelody: (id) => req(`/api/${getUserId()}/vocal/melodies/${id}`),

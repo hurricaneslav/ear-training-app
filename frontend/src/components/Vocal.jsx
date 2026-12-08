@@ -11,7 +11,7 @@ import { setMasterVolume } from '../audio/synth.js';
 import { api } from '../api.js';
 
 export default function Vocal({ onBack }) {
-  // view: null (список) | 'free' | { type: 'level', level } | { type: 'editor', melody }
+  // view: null (список) | 'free' | { type: 'choose', level, locked } | { type: 'level', level, practice } | { type: 'editor', melody }
   const [view, setView] = useState(null);
   const [melodies, setMelodies] = useState([]); // только описания (без нот) — список дешёвый
   const [progress, setProgress] = useState({ levels: {}, total_points: 0 });
@@ -70,7 +70,7 @@ export default function Vocal({ onBack }) {
     try {
       const level = melodyToLevel(await getMelody(summary.id));
       onCfg({ tonic: Math.max(TONIC_MIN, Math.min(TONIC_MAX, level.root)) });
-      setView({ type: 'level', level });
+      setView({ type: 'choose', level, locked: false });
     } catch (e) { setError('Не удалось загрузить мелодию. Проверь связь.'); }
     setBusy(false);
   };
@@ -112,19 +112,64 @@ export default function Vocal({ onBack }) {
     );
   }
 
+  // Перед входом в упражнение: «Испытание» (очки, звёзды, статистика) или «Практика» (ничего не записывается)
+  if (view && view.type === 'choose') {
+    const level = view.level;
+    const p = progress.levels[level.id];
+    const st = stars(level.id);
+    return (
+      <div className="screen">
+        <button className="back-btn" onClick={() => setView(null)}>‹ К уровням</button>
+        <h2>{level.custom ? level.name : `${levelNumber(level)}. ${level.name}`}</h2>
+        <p className="muted" style={{ marginTop: 4 }}>
+          {level.desc} · допуск ±{level.tol}¢
+          {p ? ` · ${'★'.repeat(st)}${'☆'.repeat(3 - st)} рекорд ${p.best_score}` : ' · ещё не пройден'}
+        </p>
+
+        <button
+          className="card-btn mode-btn"
+          style={{ marginTop: 16, opacity: view.locked ? 0.4 : 1 }}
+          disabled={view.locked}
+          onClick={() => setView({ type: 'level', level, practice: false })}
+        >
+          <span>
+            🏆 Испытание
+            <span className="muted" style={{ display: 'block', marginTop: 3 }}>
+              {view.locked
+                ? 'Откроется после первой звезды на предыдущем уровне'
+                : 'Раунды засчитываются: очки, звёзды, рекорд и статистика'}
+            </span>
+          </span>
+          <span className="muted">{view.locked ? '🔒' : '›'}</span>
+        </button>
+        <button className="card-btn mode-btn" onClick={() => setView({ type: 'level', level, practice: true })}>
+          <span>
+            🎯 Практика
+            <span className="muted" style={{ display: 'block', marginTop: 3 }}>
+              Просто тренируешься: все настройки и подсказки те же, но очки, звёзды и статистика не пишутся. Доступна на любом уровне
+            </span>
+          </span>
+          <span className="muted">›</span>
+        </button>
+      </div>
+    );
+  }
+
   if (view && view.type === 'level') {
     const level = view.level;
+    const practice = !!view.practice;
     const i = ORDERED_LEVELS.findIndex((l) => l.id === level.id);
     const nxt = !level.custom && i >= 0 ? ORDERED_LEVELS[i + 1] || null : null;
     return (
       <VocalSession
-        key={level.id}
+        key={`${level.id}${practice ? 'p' : ''}`}
         level={level}
         cfg={cfg}
         onCfg={onCfg}
+        practice={practice}
         hasNext={!!nxt}
         onBack={() => setView(null)}
-        onNext={() => nxt && setView({ type: 'level', level: nxt })}
+        onNext={() => nxt && setView({ type: 'level', level: nxt, practice: false })}
         onSaved={onAttempt}
       />
     );
@@ -159,7 +204,7 @@ export default function Vocal({ onBack }) {
         const open = unlocked(i);
         const p = progress.levels[l.id];
         return (
-          <button key={l.id} className="card-btn" disabled={!open} style={{ opacity: open ? 1 : 0.4 }} onClick={() => setView({ type: 'level', level: l })}>
+          <button key={l.id} className="card-btn" style={{ opacity: open ? 1 : 0.55 }} onClick={() => setView({ type: 'choose', level: l, locked: !open })}>
             <span>
               {levelNumber(l)}. {l.name}
               <span className="muted" style={{ display: 'block', marginTop: 3 }}>{l.desc}</span>
@@ -175,7 +220,7 @@ export default function Vocal({ onBack }) {
           </button>
         );
       })}
-      <p className="muted">Следующий уровень открывается после первой звезды на предыдущем.</p>
+      <p className="muted">Следующий уровень в «Испытании» открывается после первой звезды на предыдущем. Закрытые уровни можно свободно тренировать в режиме «Практика».</p>
 
       <div className="section-title">Мои мелодии</div>
       {error && <p className="vocal-error">{error}</p>}
@@ -201,7 +246,7 @@ export default function Vocal({ onBack }) {
       <button className="card-btn" onClick={() => setView({ type: 'editor', melody: null })}>
         <span>
           ➕ Новая мелодия
-          <span className="muted" style={{ display: 'block', marginTop: 3 }}>Нарисовать в редакторе, загрузить MIDI, записать с MIDI-клавиатуры или превратить запись вокала в ноты</span>
+          <span className="muted" style={{ display: 'block', marginTop: 3 }}>Нарисовать в редакторе, загрузить MIDI-файл или записать с MIDI-клавиатуры (распознавание вокала из аудио — экспериментальное)</span>
         </span>
         <span className="muted">›</span>
       </button>

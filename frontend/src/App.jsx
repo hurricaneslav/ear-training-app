@@ -1,7 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import IntervalsSettings from './components/IntervalsSettings.jsx';
 import IntervalsExercise from './components/IntervalsExercise.jsx';
 import Vocal from './components/Vocal.jsx';
+import Achievements from './components/Achievements.jsx';
+import { localDay, daysWord } from './streak.js';
 import { createInitialProgress, computeUnlockedIds, DEFAULT_ENABLED, UNLOCK_ORDER } from './audio/exerciseEngine.js';
 import { api } from './api.js';
 import './index.css';
@@ -13,12 +15,20 @@ const DEFAULT_SETTINGS = {
   instrument: 'piano',
 };
 
-// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise' | 'vocal'
+// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise' | 'vocal' | 'achievements'
 export default function App() {
   const [screen, setScreen] = useState('home');
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [progress, setProgress] = useState(createInitialProgress(DEFAULT_ENABLED));
   const [loaded, setLoaded] = useState(false);
+  const [streak, setStreak] = useState(null); // { current, best, total, today_done }
+  const streakDayRef = useRef('');
+
+  const loadStreak = () => {
+    const today = localDay();
+    streakDayRef.current = today;
+    api.getActivity(today).then(setStreak).catch(() => {});
+  };
 
   useEffect(() => {
     const tg = window.Telegram?.WebApp;
@@ -37,7 +47,16 @@ export default function App() {
         setProgress(merged);
         setLoaded(true);
       });
+
+    loadStreak();
+    window.addEventListener('activity-changed', loadStreak);
+    return () => window.removeEventListener('activity-changed', loadStreak);
   }, []);
+
+  // если приложение открыто давно и наступил новый день — при возврате на главную обновим серию
+  useEffect(() => {
+    if (screen === 'home' && streakDayRef.current && streakDayRef.current !== localDay()) loadStreak();
+  }, [screen]);
 
   const unlockedIds = computeUnlockedIds(settings.enabled_intervals, progress);
 
@@ -54,13 +73,18 @@ export default function App() {
     <div className={`app ${screen === 'vocal' ? 'wide' : ''}`}>
       {screen === 'home' && (
         <div className="screen">
-          <h1 style={{ marginBottom: 20 }}>Музыкальные упражнения</h1>
+          <h1 style={{ marginBottom: 14 }}>Музыкальные упражнения</h1>
+          <StreakBanner streak={streak} />
           <button className="card-btn" onClick={() => setScreen('ear-tab')}>
             <span>🎧 Развитие слуха</span>
             <span className="muted">›</span>
           </button>
           <button className="card-btn" onClick={() => setScreen('vocal')}>
             <span>🎤 Вокал — интонирование</span>
+            <span className="muted">›</span>
+          </button>
+          <button className="card-btn" onClick={() => setScreen('achievements')}>
+            <span>🏅 Достижения</span>
             <span className="muted">›</span>
           </button>
         </div>
@@ -97,6 +121,23 @@ export default function App() {
       )}
 
       {screen === 'vocal' && <Vocal onBack={() => setScreen('home')} />}
+
+      {screen === 'achievements' && <Achievements streak={streak} onBack={() => setScreen('home')} />}
+    </div>
+  );
+}
+
+// Плашка серии на главном экране
+function StreakBanner({ streak }) {
+  if (!streak) return null;
+  const { current, today_done: done } = streak;
+  if (current === 0) {
+    return <div className="streak-banner idle">Позанимайся сегодня — начнётся новая серия</div>;
+  }
+  return (
+    <div className="streak-banner">
+      <span>🔥 Вы занимаетесь {current} {daysWord(current)} подряд</span>
+      {!done && <span className="muted">позанимайся сегодня, чтобы не прервать серию</span>}
     </div>
   );
 }

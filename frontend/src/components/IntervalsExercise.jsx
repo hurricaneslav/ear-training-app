@@ -10,6 +10,7 @@ import {
   applyAnswer,
 } from '../audio/exerciseEngine.js';
 import { api } from '../api.js';
+import { markActivity } from '../streak.js';
 
 // iOS (и WKWebView внутри Telegram на iOS) не даёт веб-странице узнать состояние
 // аппаратного переключателя звонка — это осознанное ограничение Apple, обхода
@@ -88,6 +89,7 @@ export default function IntervalsExercise({ settings, unlockedIds, progress, set
     setProgress(nextProgress);
 
     const entry = nextProgress[round.intervalId];
+    markActivity();
     api.postAnswer({
       interval_id: round.intervalId,
       is_correct: isCorrect,
