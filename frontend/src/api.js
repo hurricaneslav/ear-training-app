@@ -34,6 +34,11 @@ export const api = {
   postActivity: (day) =>
     req(`/api/${getUserId()}/activity`, { method: 'POST', body: JSON.stringify({ day }) }),
   getActivity: (today) => req(`/api/${getUserId()}/activity?today=${today}`),
+  getTrainerState: () => req(`/api/${getUserId()}/trainer/state`),
+  seedTrainer: (skills) => req(`/api/${getUserId()}/trainer/seed`, { method: 'POST', body: JSON.stringify({ skills }) }),
+  postBlockResult: (skills) => req(`/api/${getUserId()}/trainer/block-result`, { method: 'POST', body: JSON.stringify({ skills }) }),
+  postSessionEnd: (body) => req(`/api/${getUserId()}/trainer/session-end`, { method: 'POST', body: JSON.stringify(body) }),
+  resetSkill: (skill_id) => req(`/api/${getUserId()}/trainer/reset-skill`, { method: 'POST', body: JSON.stringify({ skill_id }) }),
   getVocalProgress: () => req(`/api/${getUserId()}/vocal/progress`),
   getVocalStats: (levelId) => req(`/api/${getUserId()}/vocal/stats?level_id=${levelId}`),
   getMelody: (id) => req(`/api/${getUserId()}/vocal/melodies/${id}`),

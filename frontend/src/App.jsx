@@ -3,6 +3,9 @@ import IntervalsSettings from './components/IntervalsSettings.jsx';
 import IntervalsExercise from './components/IntervalsExercise.jsx';
 import Vocal from './components/Vocal.jsx';
 import Achievements from './components/Achievements.jsx';
+import Trainer from './components/Trainer.jsx';
+import { ensureStates, peekStates } from './trainer/store.js';
+import { buildPlan } from './trainer/engine.js';
 import { localDay, daysWord } from './streak.js';
 import { createInitialProgress, computeUnlockedIds, DEFAULT_ENABLED, UNLOCK_ORDER } from './audio/exerciseEngine.js';
 import { api } from './api.js';
@@ -15,7 +18,7 @@ const DEFAULT_SETTINGS = {
   instrument: 'piano',
 };
 
-// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise' | 'vocal' | 'achievements'
+// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise' | 'vocal' | 'achievements' | 'trainer'
 export default function App() {
   const [screen, setScreen] = useState('home');
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -23,6 +26,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [streak, setStreak] = useState(null); // { current, best, total, today_done }
   const streakDayRef = useRef('');
+  const [trainerStates, setTrainerStates] = useState(peekStates()); // для строки превью под кнопкой «Тренировка дня»
 
   const loadStreak = () => {
     const today = localDay();
@@ -49,6 +53,7 @@ export default function App() {
       });
 
     loadStreak();
+    ensureStates().then(setTrainerStates).catch(() => {});
     window.addEventListener('activity-changed', loadStreak);
     return () => window.removeEventListener('activity-changed', loadStreak);
   }, []);
@@ -56,6 +61,7 @@ export default function App() {
   // если приложение открыто давно и наступил новый день — при возврате на главную обновим серию
   useEffect(() => {
     if (screen === 'home' && streakDayRef.current && streakDayRef.current !== localDay()) loadStreak();
+    if (screen === 'home' && peekStates()) setTrainerStates(peekStates()); // после тренировки состояние обновилось
   }, [screen]);
 
   const unlockedIds = computeUnlockedIds(settings.enabled_intervals, progress);
@@ -75,6 +81,13 @@ export default function App() {
         <div className="screen">
           <h1 style={{ marginBottom: 14 }}>Музыкальные упражнения</h1>
           <StreakBanner streak={streak} />
+          <button className="card-btn trainer-card" onClick={() => setScreen('trainer')}>
+            <span>
+              🎯 Тренировка дня
+              <span className="muted" style={{ display: 'block', marginTop: 3, fontSize: 13 }}>{trainerSubtitle(trainerStates)}</span>
+            </span>
+            <span className="muted">›</span>
+          </button>
           <button className="card-btn" onClick={() => setScreen('ear-tab')}>
             <span>🎧 Развитие слуха</span>
             <span className="muted">›</span>
@@ -122,6 +135,8 @@ export default function App() {
 
       {screen === 'vocal' && <Vocal onBack={() => setScreen('home')} />}
 
+      {screen === 'trainer' && <Trainer onBack={() => setScreen('home')} />}
+
       {screen === 'achievements' && <Achievements streak={streak} onBack={() => setScreen('home')} />}
     </div>
   );
@@ -140,4 +155,15 @@ function StreakBanner({ streak }) {
       {!done && <span className="muted">позанимайся сегодня, чтобы не прервать серию</span>}
     </div>
   );
+}
+
+// «15 минут · 6 блоков · цель: …» — строка под кнопкой тренировки
+function trainerSubtitle(states) {
+  if (!states) return '15 минут · подберу сам';
+  try {
+    const p = buildPlan({ states, today: localDay() });
+    return `${p.minutes} минут · ${p.blocks.length} блоков · цель: ${p.goal}`;
+  } catch (e) {
+    return '15 минут · подберу сам';
+  }
 }

@@ -343,3 +343,13 @@ button {
 .medal.locked .medal-state { color: #666; }
 .mode-btn { padding-top: 16px; padding-bottom: 16px; }
 .practice-badge { margin: 6px 0 8px; color: #eab308; font-size: 13px; border: 1px solid #4a3d0a; padding: 6px 10px; }
+
+/* ---- Тренировка дня ---- */
+.trainer-card { border-color: #fff; padding-top: 16px; padding-bottom: 16px; font-size: 17px; }
+.trainer-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.link-btn { background: none; border: none; color: #888; font-size: 13px; padding: 4px 0; text-decoration: underline; }
+.block-dots { display: flex; gap: 6px; margin: 4px 0 12px; }
+.block-dots span { flex: 1; height: 4px; background: #222; }
+.block-dots span.done { background: #22c55e; }
+.block-dots span.cur { background: #fff; }
+.vocal-block-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: #888; font-size: 14px; }

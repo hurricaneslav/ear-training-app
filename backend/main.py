@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import Literal, Optional
+from typing import Dict, List, Literal, Optional
 import asyncpg
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
@@ -102,6 +102,41 @@ async def init_db(p: asyncpg.Pool):
                 PRIMARY KEY (user_id, day)
             )
         """)
+        # «Тренировка дня»: одна строка на пользователя × навык. Сырые попытки не храним —
+        # только агрегаты и короткое окно последних результатов (recent).
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS skill_state (
+                user_id BIGINT NOT NULL,
+                skill_id TEXT NOT NULL,
+                stage SMALLINT NOT NULL DEFAULT 1,
+                mastery REAL NOT NULL DEFAULT 0,
+                box SMALLINT NOT NULL DEFAULT 1,
+                due_at DATE,
+                attempts INT NOT NULL DEFAULT 0,
+                recent TEXT NOT NULL DEFAULT '[]',
+                stage_sessions SMALLINT NOT NULL DEFAULT 0,
+                last_session TEXT,
+                changed_at DATE,
+                confusions TEXT NOT NULL DEFAULT '{}',
+                unlocked BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, skill_id)
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS session_log (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                planned_blocks SMALLINT NOT NULL,
+                done_blocks SMALLINT NOT NULL,
+                minutes REAL NOT NULL DEFAULT 0,
+                points INT NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'plan',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("CREATE INDEX IF NOT EXISTS session_log_user_idx ON session_log (user_id, day)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS vocal_progress (
                 user_id BIGINT NOT NULL,
@@ -570,6 +605,129 @@ async def get_activity(user_id: int, today: str):
         best = max(best, run)
         prev = d
     return {"current": current, "best": best, "total": len(days), "today_done": t in have}
+
+
+
+# ---------- Тренировка дня (адаптивный тренер) ----------
+# Клиент сам считает план и новое состояние навыков; сервер хранит состояние и журнал сессий.
+# В ответах короткие ключи: id, st(age), ms (mastery), bx (box), du (due), at (attempts),
+# rc (recent), ss (stage_sessions), ls (last_session), ch (changed), cf (confusions), un (unlocked).
+
+class SkillIn(BaseModel):
+    id: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9:_.\-]+$")
+    st: int = Field(ge=1, le=5)
+    ms: float = Field(ge=0, le=1)
+    bx: int = Field(ge=1, le=6)
+    du: Optional[str] = None
+    at: int = Field(ge=0, le=1_000_000)
+    rc: List[float] = Field(default_factory=list, max_length=20)
+    ss: int = Field(ge=0, le=100, default=0)
+    ls: Optional[str] = Field(default=None, max_length=64)
+    ch: Optional[str] = None
+    cf: Dict[str, int] = Field(default_factory=dict, max_length=40)
+    un: bool = False
+
+
+class SkillsPayload(BaseModel):
+    skills: List[SkillIn] = Field(max_length=60)
+
+
+class SessionEndPayload(BaseModel):
+    day: str
+    planned: int = Field(ge=1, le=30)
+    done: int = Field(ge=0, le=30)
+    minutes: float = Field(ge=0, le=240, default=0)
+    source: str = Field(default="plan", pattern=r"^(plan|minimum)$")
+
+
+class ResetSkillPayload(BaseModel):
+    skill_id: str = Field(min_length=3, max_length=64)
+
+
+def _opt_date(v: Optional[str]) -> Optional[date]:
+    if not v:
+        return None
+    try:
+        return date.fromisoformat(v)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="bad date")
+
+
+async def _upsert_skills(conn, user_id: int, skills: List[SkillIn], overwrite: bool):
+    for sk in skills:
+        await conn.execute(
+            """
+            INSERT INTO skill_state (user_id, skill_id, stage, mastery, box, due_at, attempts, recent,
+                                     stage_sessions, last_session, changed_at, confusions, unlocked, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now())
+            """ + ("""
+            ON CONFLICT (user_id, skill_id) DO UPDATE SET
+                stage = EXCLUDED.stage, mastery = EXCLUDED.mastery, box = EXCLUDED.box, due_at = EXCLUDED.due_at,
+                attempts = EXCLUDED.attempts, recent = EXCLUDED.recent, stage_sessions = EXCLUDED.stage_sessions,
+                last_session = EXCLUDED.last_session, changed_at = EXCLUDED.changed_at,
+                confusions = EXCLUDED.confusions, unlocked = EXCLUDED.unlocked, updated_at = now()
+            """ if overwrite else "ON CONFLICT (user_id, skill_id) DO NOTHING"),
+            user_id, sk.id, sk.st, sk.ms, sk.bx, _opt_date(sk.du), sk.at, json.dumps(sk.rc),
+            sk.ss, sk.ls, _opt_date(sk.ch), json.dumps(sk.cf), sk.un,
+        )
+
+
+@app.get("/api/{user_id}/trainer/state")
+async def trainer_state(user_id: int):
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT skill_id, stage, mastery, box, due_at, attempts, recent, stage_sessions, last_session, "
+            "changed_at, confusions, unlocked FROM skill_state WHERE user_id = $1", user_id)
+    return {"skills": [{
+        "id": r["skill_id"], "st": r["stage"], "ms": round(float(r["mastery"]), 4), "bx": r["box"],
+        "du": r["due_at"].isoformat() if r["due_at"] else None, "at": r["attempts"],
+        "rc": json.loads(r["recent"]), "ss": r["stage_sessions"], "ls": r["last_session"],
+        "ch": r["changed_at"].isoformat() if r["changed_at"] else None,
+        "cf": json.loads(r["confusions"]), "un": r["unlocked"],
+    } for r in rows]}
+
+
+@app.post("/api/{user_id}/trainer/seed")
+async def trainer_seed(user_id: int, payload: SkillsPayload):
+    """Первичное заполнение из существующего прогресса. Уже имеющиеся навыки не затирает."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await _upsert_skills(conn, user_id, payload.skills, overwrite=False)
+    return {"ok": True}
+
+
+@app.post("/api/{user_id}/trainer/block-result")
+async def trainer_block_result(user_id: int, payload: SkillsPayload):
+    """Новое состояние навыков, затронутых блоком (включая только что открытые)."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await _upsert_skills(conn, user_id, payload.skills, overwrite=True)
+    return {"ok": True}
+
+
+@app.post("/api/{user_id}/trainer/session-end")
+async def trainer_session_end(user_id: int, payload: SessionEndPayload):
+    d = _opt_date(payload.day)
+    if d is None or abs((d - date.today()).days) > 1:
+        raise HTTPException(status_code=400, detail="day out of range")
+    counted = payload.done / payload.planned >= 0.7  # засчитывается как день занятий
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "INSERT INTO session_log (user_id, day, planned_blocks, done_blocks, minutes, source) "
+                "VALUES ($1,$2,$3,$4,$5,$6)",
+                user_id, d, payload.planned, min(payload.done, payload.planned), payload.minutes, payload.source)
+            if counted:
+                await conn.execute(
+                    "INSERT INTO activity_days (user_id, day) VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, d)
+    return {"ok": True, "counted": counted}
+
+
+@app.post("/api/{user_id}/trainer/reset-skill")
+async def trainer_reset_skill(user_id: int, payload: ResetSkillPayload):
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM skill_state WHERE user_id = $1 AND skill_id = $2", user_id, payload.skill_id)
+    return {"ok": True}
 
 
 @app.get("/")

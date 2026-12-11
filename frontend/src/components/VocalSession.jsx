@@ -47,7 +47,9 @@ function makeRound({ level, tonic, octave, tempo, section, mode }) {
 }
 
 // practice: режим «Практика» — раунды идут как обычно, но ничего не пишется (ни очки, ни статистика, ни прогресс)
-export default function VocalSession({ level, cfg, onCfg, practice = false, hasNext, onBack, onNext, onSaved }) {
+// embedded: раунд встроен в блок «Тренировки дня» (без кнопок «назад» и «следующий уровень»);
+// onRoundDone(summary) вызывается после каждого завершённого тестового раунда
+export default function VocalSession({ level, cfg, onCfg, practice = false, embedded = false, onRoundDone, hasNext, onBack, onNext, onSaved }) {
   const [phase, setPhase] = useState('idle'); // idle | listen | test | wait | result
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -133,6 +135,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, hasN
     const xOf = (m) => (m - lo + 0.5) * kw;
     const place = (m) => (round.octave === 'exact' ? Math.max(lo, Math.min(hi, m)) : foldInto(m, lo, hi));
     const showDeg = cfgRef.current.showDegrees;
+    const labels = []; // подписи ступеней — рисуются поверх клавиатуры
 
     for (let m = lo; m <= hi; m++) {
       g.fillStyle = isBlackKey(m) ? '#0d0d0d' : '#060606';
@@ -146,10 +149,15 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, hasN
       const w = kw * 0.8, x = xOf(nt.midi) - w / 2;
       g.fillStyle = color;
       g.fillRect(x, yt, w, Math.max(2, yb - yt));
-      if (showDeg && w >= 14) {
-        g.fillStyle = textColor; g.textAlign = 'center';
-        g.font = `bold ${Math.round(Math.max(9, Math.min(13, w * 0.42)))}px sans-serif`;
-        g.fillText(degreeLabel(nt.semi), x + w / 2, yb - yt >= 20 ? yb - 6 : (yb + yt) / 2 + 4);
+      if (showDeg) {
+        // Подпись ставим в очередь и рисуем ПОСЛЕ клавиатуры, чтобы нота, стоящая на линии «сейчас»,
+        // не прятала её под полосой клавиш. Рисуем всегда: раньше подпись скрывалась при ширине блока < 14px,
+        // а на телефоне и при строгой октаве (диапазон шире) блоки уже.
+        labels.push({
+          text: degreeLabel(nt.semi), cx: x + w / 2,
+          ty: yb - yt >= 20 ? yb - 6 : (yb + yt) / 2 + 4,
+          fs: Math.round(Math.max(9, Math.min(13, w * 0.5))),
+        });
       }
     };
     if (demo) demo.forEach((nt) => block(nt, '#1d4590', '#c9d8f5')); // фраза «для прослушивания» — приглушённая
@@ -173,6 +181,15 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, hasN
       g.fillStyle = 'rgba(255,77,109,0.55)';
       g.fillRect((m - lo) * kw, nowY - KH / 2, kw - 1, KH);
     }
+
+    // подписи ступеней: белый текст с тёмной обводкой читается и на узком блоке, и поверх клавиш
+    g.textAlign = 'center'; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.fillStyle = '#fff';
+    labels.forEach((l) => {
+      g.font = `bold ${l.fs}px sans-serif`;
+      g.lineWidth = l.fs < 11 ? 2 : 3;
+      g.strokeText(l.text, l.cx, l.ty);
+      g.fillText(l.text, l.cx, l.ty);
+    });
 
     // след голоса — ниже линии «сейчас»
     if (run) {
@@ -311,6 +328,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, hasN
     setResult({ ...summary, tonic: round.tonic, names: round.notes.map((n) => midiName(n.midi)), partial: round.partial, practice });
     setRounds((rs) => [...rs.slice(-7), { n: roundNoRef.current, tonic: round.tonic, stars: summary.stars, points: summary.points, hit: summary.hitRate, avg: summary.avgAbsErr, partial: round.partial, practice }]);
 
+    if (onRoundDone && !round.partial) onRoundDone(summary);
     markActivity(); // любой завершённый раунд (и практика тоже) засчитывается в серию дней подряд
 
     // Статистика: одна короткая запись на раунд. Тренировка участка и режим «Практика» в зачёт не идут.
@@ -367,7 +385,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, hasN
 
   return (
     <div className="screen">
-      <button className="back-btn" onClick={() => { stopNow(); onBack(); }}>‹ К уровням</button>
+      {!embedded && <button className="back-btn" onClick={() => { stopNow(); onBack(); }}>‹ К уровням</button>}
       <h2>{title}</h2>
       {practice && (
         <p className="practice-badge">🎯 Практика — очки, звёзды и статистика не записываются</p>
@@ -460,7 +478,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, hasN
               {phase === 'result' && (
                 <div className="row" style={{ marginTop: 10 }}>
                   <button className="big-btn" style={{ marginTop: 0 }} onClick={onTest}>Ещё раз</button>
-                  {result.passed && hasNext && !result.partial && !result.practice && (
+                  {result.passed && hasNext && !embedded && !result.partial && !result.practice && (
                     <button className="big-btn primary" style={{ marginTop: 0 }} onClick={onNext}>Следующий ›</button>
                   )}
                 </div>
