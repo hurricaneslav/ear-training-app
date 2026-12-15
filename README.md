@@ -214,9 +214,14 @@ GitHub Actions сам соберёт фронтенд, Railway сам перез
 
 Открытие вне Telegram (в обычном браузере) работает как «гостевой профиль» с id 0 и не проверяется.
 
-## Тест ядра тренера (необязательно)
+## Тесты ядра тренера (необязательно)
 
 ```
 cd frontend
 node src/trainer/engine.test.mjs
+node src/trainer/material.test.mjs
+node src/trainer/singPlan.test.mjs
+node src/trainer/evaluate.test.mjs
 ```
+
+Методика тренера описана в `TRAINER_METHOD.md`.

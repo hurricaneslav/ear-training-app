@@ -39,6 +39,8 @@ export const api = {
   postBlockResult: (skills) => req(`/api/${getUserId()}/trainer/block-result`, { method: 'POST', body: JSON.stringify({ skills }) }),
   postSessionEnd: (body) => req(`/api/${getUserId()}/trainer/session-end`, { method: 'POST', body: JSON.stringify(body) }),
   resetSkill: (skill_id) => req(`/api/${getUserId()}/trainer/reset-skill`, { method: 'POST', body: JSON.stringify({ skill_id }) }),
+  setTrainerMeta: (body) => req(`/api/${getUserId()}/trainer/meta`, { method: 'POST', body: JSON.stringify(body) }),
+  postControl: (day, rows) => req(`/api/${getUserId()}/trainer/control`, { method: 'POST', body: JSON.stringify({ day, rows }) }),
   getVocalProgress: () => req(`/api/${getUserId()}/vocal/progress`),
   getVocalStats: (levelId) => req(`/api/${getUserId()}/vocal/stats?level_id=${levelId}`),
   getMelody: (id) => req(`/api/${getUserId()}/vocal/melodies/${id}`),

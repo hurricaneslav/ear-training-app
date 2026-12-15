@@ -1,6 +1,8 @@
 // Ядро «Тренировки дня»: состояние навыков, стадии, повторение по Лейтнеру, открытие материала,
 // генератор плана. Без UI и без обращений к серверу — всё чистые функции (проверяются в engine.test.mjs).
-import { SKILLS, SKILL_BY_ID } from './skills.js';
+import { SKILLS, SKILL_BY_ID, hasHear, hasSing } from './skills.js';
+import { singFeasible } from './material.js';
+import { DEFAULT_RANGE } from './range.js';
 
 export const CFG = {
   ALPHA: 0.25,            // вес новой попытки в скользящем среднем mastery
@@ -14,8 +16,15 @@ export const CFG = {
   LEITNER_DAYS: [0, 1, 3, 7, 14, 30],
   RECENT_MAX: 20,
   FULL_SLOTS: ['warmup', 'main', 'main', 'main', 'weak', 'final'], // ~15 минут
+  SLOTS_BY_MIN: {
+    10: ['warmup', 'main', 'main', 'weak'],
+    15: ['warmup', 'main', 'main', 'main', 'weak', 'final'],
+    20: ['warmup', 'main', 'main', 'main', 'main', 'weak', 'final'],
+  },
   MIN_SLOTS: ['warmup', 'weak'],                                   // «только минимум» ~5 минут
-  EST_MIN: { interval: 2, vocal: 3 },
+  EST_MIN: { hear: 2, sing: 3 },
+  CONFUSION_FOCUS: 3,      // столько раз спутал одно с другим — повод для блока «различай X и Y»
+  CONTROL_EVERY: 10,       // раз в N сессий — контрольный срез без подсказок
 };
 
 // ---------- даты (строки YYYY-MM-DD) ----------
@@ -48,11 +57,11 @@ export const isReady = (sk, def) => !!sk && sk.unlocked && sk.stage >= def.ready
 // Стартовый набор: открыты только «корни» цепочек
 export function initialStates() {
   const st = {};
-  SKILLS.forEach((d) => { if (!d.requires) st[d.id] = newState(d.id, true); });
+  SKILLS.forEach((d) => { if (!d.requires.length) st[d.id] = newState(d.id, true); });
   return st;
 }
 
-// Открывает навыки, у которых готов предшественник. Возвращает { states, opened: [id…] }.
+// Открывает навыки, у которых готовы ВСЕ предшественники. Возвращает { states, opened: [id…] }.
 export function refreshUnlocks(states) {
   const out = { ...states };
   const opened = [];
@@ -60,8 +69,8 @@ export function refreshUnlocks(states) {
   while (changed) {
     changed = false;
     for (const d of SKILLS) {
-      if (!d.requires || (out[d.id] && out[d.id].unlocked)) continue;
-      if (isReady(out[d.requires], SKILL_BY_ID[d.requires])) {
+      if (!d.requires.length || (out[d.id] && out[d.id].unlocked)) continue;
+      if (d.requires.every((r) => isReady(out[r], SKILL_BY_ID[r]))) {
         out[d.id] = { ...(out[d.id] || newState(d.id)), unlocked: true };
         opened.push(d.id);
         changed = true;
@@ -71,23 +80,36 @@ export function refreshUnlocks(states) {
   return { states: out, opened };
 }
 
+// Какие навыки нового каталога соответствуют старым 18 уровням вокала (по смыслу упражнения)
+const LEVEL_TO_SKILLS = {
+  0: ['B:degree:1:major', 'B:degree:5:major', 'B:degree:3:major'],
+  1: ['B:degree:4:major', 'B:degree:2:major'],
+  2: ['B:degree:6:major', 'B:degree:7:major', 'B:mode:ionian'],
+  3: ['C:chord:maj:root'],
+  5: ['B:mode:aeolian'],
+  6: ['B:mode:pent_major', 'B:mode:pent_minor'],
+  14: ['C:bydeg:triad:major'],
+  15: ['C:bydeg:triad:minor'],
+  16: ['C:bydeg:seventh:major'],
+  17: ['C:bydeg:seventh:minor'],
+};
+
 // Первичное заполнение из прогресса, который уже накоплен в приложении
 export function seedStates(intervalProgress = {}, vocalLevels = {}, today) {
   const st = initialStates();
+  const put = (id, o) => { if (SKILL_BY_ID[id]) st[id] = { ...newState(id, true), ...o }; };
   for (const [id, p] of Object.entries(intervalProgress || {})) {
-    const def = SKILL_BY_ID[`A:interval:${id}:up`];
-    if (!def || !p) continue;
-    if (p.mastered) st[def.id] = { ...newState(def.id, true), stage: 2, mastery: 0.75, attempts: 10, box: 2, due: today };
-    else if (p.bar > 0) st[def.id] = { ...newState(def.id, true), mastery: 0.5, attempts: 3 };
+    if (!p) continue;
+    if (p.mastered) put(`A:interval:${id}:up`, { stage: 2, mastery: 0.75, attempts: 10, box: 2, due: today });
+    else if (p.bar > 0) put(`A:interval:${id}:up`, { mastery: 0.5, attempts: 3 });
   }
   for (const [lid, p] of Object.entries(vocalLevels || {})) {
-    const def = SKILL_BY_ID[`V:level:${lid}`];
     const stars = p && p.best_stars ? p.best_stars : 0;
-    if (!def || stars < 1) continue;
-    st[def.id] = {
-      ...newState(def.id, true), stage: stars >= 2 ? 2 : 1, mastery: [0.6, 0.75, 0.85][Math.min(3, stars) - 1],
-      attempts: Math.min(20, p.attempts || 3), box: 2, due: today,
-    };
+    if (stars < 1) continue;
+    (LEVEL_TO_SKILLS[lid] || []).forEach((id) => {
+      if (st[id] && st[id].attempts > 0) return;
+      put(id, { stage: stars >= 2 ? 2 : 1, mastery: [0.6, 0.75, 0.85][Math.min(3, stars) - 1], attempts: Math.min(20, p.attempts || 3), box: 2, due: today });
+    });
   }
   return refreshUnlocks(st).states;
 }
@@ -167,102 +189,188 @@ const overdue = (sk, today) => {
   if (sk.attempts === 0 || !sk.due) return 0.5;
   return sk.due <= today ? Math.min(1, 0.3 + diffDays(today, sk.due) / 7) : 0;
 };
-const confusionHit = (sk) => (Object.values(sk.confusions || {}).reduce((a, b) => a + b, 0) >= 3 ? 1 : 0);
+const topConfusion = (sk) => {
+  const e = Object.entries(sk.confusions || {}).sort((a, b) => b[1] - a[1])[0];
+  return e && e[1] >= CFG.CONFUSION_FOCUS ? { id: e[0], n: e[1] } : null;
+};
+const confusionHit = (sk) => (Object.values(sk.confusions || {}).reduce((a, b) => a + b, 0) >= CFG.CONFUSION_FOCUS ? 1 : 0);
 
 export function priorityOf(sk, def, today) {
   const frontier = !isReady(sk, def) ? 1 : 0;
   return 0.40 * (1 - sk.mastery) + 0.30 * overdue(sk, today) + 0.15 * frontier + 0.15 * confusionHit(sk);
 }
 
-export function buildPlan({ states, today, mode = 'full', seed = today }) {
-  const rng = rngFromSeed(`${seed}|${today}`);
-  const baseSlots = mode === 'minimum' ? CFG.MIN_SLOTS : CFG.FULL_SLOTS;
+// Какими способами можно отвечать по навыку сейчас: слух всегда, пение — если есть микрофон, стадия достаточна
+// и в диапазоне голоса есть подходящая тональность.
+export function modalitiesFor(def, sk, opts) {
+  const out = [];
+  if (hasHear(def)) out.push('hear');
+  if (hasSing(def) && opts.mic && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
+  return out;
+}
 
+const blockOf = (c, role, modality, extra = {}) => ({
+  skillId: c.def.id, track: c.def.track, family: c.def.family, modality, stage: c.sk.stage, role, title: c.def.title,
+  est: modality === 'hear' ? CFG.EST_MIN.hear : c.def.family === 'motor' ? 2 : CFG.EST_MIN.sing, ...extra,
+});
+
+function candidatesOf(states, today, opts, { relaxDue = false } = {}) {
   let cands = SKILLS.filter((d) => states[d.id] && states[d.id].unlocked).map((def) => {
     const sk = states[def.id];
+    const mods = modalitiesFor(def, sk, opts);
     const ready = isReady(sk, def);
     const fresh = sk.attempts === 0;
     const due = fresh || !sk.due || sk.due <= today;
-    return { def, sk, ready, fresh, due, priority: priorityOf(sk, def, today) + rng() * 1e-4 };
-  });
-  // повторяем освоенное только когда пора; навык, у которого сегодня сменилась стадия, сегодня не повторяем
-  const eligible = cands.filter((c) => (!c.ready || c.due) && c.sk.changed !== today);
-  if (eligible.length) cands = eligible;
+    return { def, sk, mods, ready, fresh, due, priority: priorityOf(sk, def, today) };
+  }).filter((c) => c.mods.length);
+  const eligible = cands.filter((c) => (relaxDue || !c.ready || c.due) && c.sk.changed !== today);
+  return eligible.length ? eligible : cands;
+}
 
+// Способ ответа: чередуем слух и пение, чтобы блоки подряд были разными
+function chooseModality(c, prevModality, rng) {
+  if (c.mods.length === 1) return c.mods[0];
+  const other = c.mods.find((m) => m !== prevModality);
+  return rng() < 0.75 ? other : c.mods[0];
+}
+
+export function buildPlan({ states, today, mode = 'full', length = 15, seed = today, range = DEFAULT_RANGE, mic = true }) {
+  const rng = rngFromSeed(`${seed}|${today}`);
+  const opts = { range, mic };
+  const baseSlots = mode === 'minimum' ? CFG.MIN_SLOTS : (CFG.SLOTS_BY_MIN[length] || CFG.FULL_SLOTS);
+  const cands = candidatesOf(states, today, opts).map((c) => ({ ...c, priority: c.priority + rng() * 1e-4 }));
   const byPrio = [...cands].sort((a, b) => b.priority - a.priority);
+  if (!byPrio.length) return { mode, blocks: [], minutes: 0, goal: '' };
 
-  // Навыков мало (новичок) — не растягиваем план повторами: каждый навык максимум дважды за сессию.
-  // Сначала убираем лишние основные блоки; разминка, слабое место и финал остаются.
+  // Навыков мало (новичок) — не растягиваем план повторами: каждый навык максимум дважды за сессию
   const slots = [...baseSlots];
   const maxBlocks = Math.max(2, byPrio.length * 2);
   while (slots.length > maxBlocks && slots.lastIndexOf('main') > -1) slots.splice(slots.lastIndexOf('main'), 1);
+
   const used = new Set();
-  const take = (list) => {
-    const c = list.find((x) => !used.has(x.def.id));
-    if (c) used.add(c.def.id);
-    return c || null;
-  };
+  const take = (list) => { const c = list.find((x) => !used.has(x.def.id)); if (c) used.add(c.def.id); return c || null; };
   const frontier = byPrio.filter((c) => !c.ready);
-  const started = frontier.filter((c) => !c.fresh); // «на границе» и уже начатые: им — первые слоты, новому — отдельный
+  const started = frontier.filter((c) => !c.fresh);
   const review = byPrio.filter((c) => c.ready && c.due).sort((a, b) => overdue(b.sk, today) - overdue(a.sk, today));
   const fresh = byPrio.filter((c) => c.fresh);
   const attempted = cands.filter((c) => c.sk.attempts > 0);
   const weakList = [...attempted].sort((a, b) => a.sk.mastery - b.sk.mastery);
   const highList = [...attempted].sort((a, b) => b.sk.mastery - a.sk.mastery);
+  const easy = [...byPrio].sort((a, b) => a.sk.stage - b.sk.stage || b.sk.mastery - a.sk.mastery);
+  const motor = byPrio.filter((c) => c.def.track === 'F');
 
-  const picks = {}; // роль → выбранные навыки по порядку
+  const picks = {};
   const add = (role, c) => { if (c) (picks[role] = picks[role] || []).push(c); return c; };
   const wantMain = slots.filter((s) => s === 'main').length;
-  if (wantMain >= 1) add('main', take(started) || take(frontier) || take(byPrio));
-  if (wantMain >= 2) add('main', take(review) || take(started) || take(frontier) || take(byPrio));
-  if (wantMain >= 3) add('main', take(fresh) || take(started) || take(frontier) || take(byPrio));
-  add('weak', take(weakList.filter((c) => c.sk.attempts >= 3)) || take(weakList) || take(byPrio));
-  // разминка и финал — освоенное; если освоенного пока нет — самые лёгкие (низкая стадия) из оставшихся
-  const easy = [...byPrio].sort((a, b) => a.sk.stage - b.sk.stage || b.sk.mastery - a.sk.mastery);
-  add('warmup', take(highList) || take(easy));
+  const confused = weakList.filter((c) => c.mods.includes('hear') && c.def.family === 'interval' && topConfusion(c.sk));
+  const conf = take(confused); // частая путаница — место слабого блока «различай X и Y», резервируем заранее
+  const warm = take(motor); // разминка — по возможности моторика (трек F): берём её первой, чтобы основные блоки её не заняли
+  // основные блоки: 1-й — начатый навык «на границе», 2-й — повторение по сроку, 3-й — новый материал, дальше — снова граница
+  for (let k = 0; k < wantMain; k++) {
+    const pickK = k === 1 ? take(review) || take(started) : k === 2 ? take(fresh) || take(started) : take(started);
+    add('main', pickK || take(frontier) || take(byPrio));
+  }
+  // слабое место: сначала навык с частой путаницей (блок «различай X и Y»), потом самый низкий mastery
+  add('weak', conf || take(weakList.filter((c) => c.sk.attempts >= 3)) || take(weakList) || take(byPrio));
+  // разминка — по возможности моторика (трек F), иначе лёгкое освоенное; финал — освоенное
+  add('warmup', warm || take(highList) || take(easy));
   if (slots.includes('final')) add('final', take(highList) || take(easy));
 
-  // сборка в порядке слотов; если навыков меньше, чем слотов, добираем повторами лучших по приоритету
   const idx = {};
-  let blocks = slots.map((role) => {
+  let chosen = slots.map((role) => {
     const list = picks[role] || [];
     const i = idx[role] = (idx[role] || 0);
     idx[role] += 1;
-    const c = list[i] || byPrio[(i + slots.indexOf(role)) % Math.max(1, byPrio.length)];
+    const c = list[i] || byPrio[(i + slots.indexOf(role)) % byPrio.length];
     return c ? { c, role } : null;
   }).filter(Boolean);
 
   // не больше одного блока подряд из одного трека (по возможности); разминку и финал с места не двигаем
-  const movable = (r) => r === 'main' || r === 'weak';
-  for (let i = 1; i < blocks.length; i++) {
-    if (!movable(blocks[i].role) || blocks[i].c.def.track !== blocks[i - 1].c.def.track) continue;
-    const j = blocks.findIndex((b, k) => k > i && movable(b.role) && b.c.def.track !== blocks[i - 1].c.def.track);
-    if (j > -1) [blocks[i].c, blocks[j].c] = [blocks[j].c, blocks[i].c]; // меняем навыки, роли остаются на своих местах
+  const movable = (b) => (b.role === 'main' || b.role === 'weak') && b.c !== conf; // блок «различай X и Y» остаётся на своём месте
+  for (let i = 1; i < chosen.length; i++) {
+    if (!movable(chosen[i]) || chosen[i].c.def.track !== chosen[i - 1].c.def.track) continue;
+    const j = chosen.findIndex((b, k) => k > i && movable(b) && b.c.def.track !== chosen[i - 1].c.def.track);
+    if (j > -1) [chosen[i].c, chosen[j].c] = [chosen[j].c, chosen[i].c];
   }
 
-  const out = blocks.map(({ c, role }) => ({
-    skillId: c.def.id, kind: c.def.kind, track: c.def.track, stage: c.sk.stage, role,
-    title: c.def.title, est: CFG.EST_MIN[c.def.kind],
-  }));
-  const firstMain = out.find((b) => b.role === 'main') || out[0];
+  let prev = null;
+  const blocks = chosen.map(({ c, role }) => {
+    const modality = chooseModality(c, prev, rng);
+    prev = modality;
+    const extra = {};
+    if (role === 'weak' && modality === 'hear' && c.def.family === 'interval') {
+      const tc = topConfusion(c.sk);
+      if (tc) extra.focus = { a: c.def.params.iv, b: tc.id };
+    }
+    return blockOf(c, role, modality, extra);
+  });
+  const firstMain = blocks.find((b) => b.role === 'main') || blocks[0];
   return {
-    mode, blocks: out, minutes: out.reduce((a, b) => a + b.est, 0),
-    goal: firstMain ? (firstMain.kind === 'vocal' ? `пение — ${firstMain.title}` : firstMain.title) : '',
+    mode, blocks, minutes: blocks.reduce((a, b) => a + b.est, 0),
+    goal: firstMain ? `${firstMain.modality === 'sing' ? 'пение — ' : ''}${firstMain.title}` : '',
   };
 }
 
+// Продолжение тренировки («ещё 5 минут» и бесконечный режим): следующие блоки по той же прогрессии.
+// Берём то, что на границе и ещё не освоено, затем новое и просроченное; не повторяем навыки последних блоков.
+export function nextBlocks({ states, today, count = 2, recent = [], prevModality = null, seed = '', range = DEFAULT_RANGE, mic = true }) {
+  const rng = rngFromSeed(`${seed}|${today}|${recent.length}`);
+  const cands = candidatesOf(states, today, { range, mic }, { relaxDue: true })
+    .map((c) => ({ ...c, priority: c.priority + rng() * 1e-3 }));
+  const recentSet = new Set(recent.slice(-6));
+  const pool = cands.filter((c) => !recentSet.has(c.def.id));
+  const frontier = pool.filter((c) => !c.ready).sort((a, b) => b.priority - a.priority);
+  const rest = pool.filter((c) => c.ready).sort((a, b) => b.priority - a.priority);
+  // если свежих навыков меньше, чем нужно блоков, добираем из недавних — по приоритету
+  // самый давний — первым, чтобы один и тот же навык не шёл два блока подряд
+  const again = cands.filter((c) => recentSet.has(c.def.id))
+    .sort((a, b) => recent.lastIndexOf(a.def.id) - recent.lastIndexOf(b.def.id) || b.priority - a.priority);
+  const order = [...frontier, ...rest, ...again];
+  const out = [];
+  const lastTrack = () => (out.length ? out[out.length - 1].track : null);
+  let pm = prevModality;
+  const taken = new Set();
+  for (let i = 0; i < count && order.length; i++) {
+    const c = order.find((x) => !taken.has(x.def.id) && x.def.track !== lastTrack()) || order.find((x) => !taken.has(x.def.id)) || order[0];
+    taken.add(c.def.id);
+    const modality = chooseModality(c, pm, rng);
+    pm = modality;
+    out.push(blockOf(c, 'extra', modality));
+  }
+  return out;
+}
+
+// Контрольный срез: освоенные навыки без подсказок (стадия не ниже 4); результаты не меняют состояние навыков
+export function buildControlPlan({ states, today, range = DEFAULT_RANGE, mic = true, count = 4, seed = today }) {
+  const rng = rngFromSeed(`${seed}|control|${today}`);
+  const cands = candidatesOf(states, today, { range, mic }, { relaxDue: true })
+    .filter((c) => c.ready || c.sk.stage >= 3)
+    .map((c) => ({ ...c, priority: rng() }))
+    .sort((a, b) => b.priority - a.priority);
+  const blocks = [];
+  let pm = null;
+  const seenTrack = new Set();
+  for (const c of cands) {
+    if (blocks.length >= count) break;
+    if (seenTrack.has(c.def.track) && cands.some((x) => !seenTrack.has(x.def.track) && !blocks.find((b) => b.skillId === x.def.id))) continue;
+    const modality = chooseModality(c, pm, rng);
+    pm = modality;
+    seenTrack.add(c.def.track);
+    blocks.push({ ...blockOf(c, 'control', modality), stage: Math.max(4, c.sk.stage), control: true });
+  }
+  return { mode: 'control', blocks, minutes: blocks.reduce((a, b) => a + b.est, 0), goal: 'контрольный срез без подсказок' };
+}
+
 // Замена блока кнопкой «другое»: берёт следующий по приоритету навык, которого ещё нет в плане
-export function replaceBlock({ states, today, plan, index }) {
+export function replaceBlock({ states, today, plan, index, range = DEFAULT_RANGE, mic = true }) {
   const taken = new Set(plan.blocks.map((b) => b.skillId));
-  const cands = SKILLS.filter((d) => states[d.id] && states[d.id].unlocked && !taken.has(d.id))
-    .map((def) => ({ def, sk: states[def.id], p: priorityOf(states[def.id], def, today) }))
-    .sort((a, b) => b.p - a.p);
+  const cands = candidatesOf(states, today, { range, mic }, { relaxDue: true }).filter((c) => !taken.has(c.def.id))
+    .sort((a, b) => b.priority - a.priority);
   const prev = plan.blocks[index - 1], next = plan.blocks[index + 1];
   const pick = cands.find((c) => c.def.track !== (prev && prev.track) && c.def.track !== (next && next.track)) || cands[0];
   if (!pick) return plan;
-  const blocks = plan.blocks.map((b, i) => (i === index ? {
-    ...b, skillId: pick.def.id, kind: pick.def.kind, track: pick.def.track, stage: pick.sk.stage,
-    title: pick.def.title, est: CFG.EST_MIN[pick.def.kind],
-  } : b));
+  const rng = rngFromSeed(`${today}|${index}|${taken.size}`);
+  const modality = chooseModality(pick, prev && prev.modality, rng);
+  const blocks = plan.blocks.map((b, i) => (i === index ? blockOf(pick, b.role, modality) : b));
   return { ...plan, blocks, minutes: blocks.reduce((a, b) => a + b.est, 0) };
 }

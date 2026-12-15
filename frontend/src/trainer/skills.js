@@ -1,43 +1,150 @@
-// Каталог навыков «Тренировки дня». Навык = единица прогресса (не номер уровня).
-// id вида  трек:материал:вариант, например  A:interval:M6:down  или  V:level:9.
-//
-// v1: трек A — распознавание интервалов (вверх / вниз / вместе), трек B — пение гамм и мелодий,
-// трек C — пение аккордов (последние два трека пока строятся на существующих уровнях вокала).
-import { getInterval } from '../audio/intervals.js';
-import { ORDERED_LEVELS } from '../vocal/levels.js';
+// Каталог навыков «Тренировки дня» по методике из концепции (раздел 6).
+// Навык = единица прогресса. id вида  трек:материал:вариант.  Все навыки генерируются из таблиц ниже.
+// modalities: 'hear' — распознавание (выбор ответа), 'sing' — пение/моторика. singFrom — с какой стадии навыка
+// появляется пение (интервалы сначала распознаём, потом поём; ступени поём с первой стадии).
+// requires — список навыков, которые должны быть «освоены» (стадия ≥ readyStage и mastery ≥ 0.7).
+import {
+  A_ORDER, IV, DIR_NAME, DIRS, DEGREE_ORDER, CHROM_ORDER, DEGREES, degLabel, CTX_NAME,
+  MODES, MODE_ORDER, EXTRA_SCALES, CHORDS, ROMAN,
+} from './theory.js';
 
-// порядок открытия интервалов: от «устойчивых» к «трудным» (см. концепцию, раздел 6)
-export const A_ORDER = ['P8', 'P5', 'M3', 'm3', 'P4', 'M2', 'm2', 'M6', 'm6', 'M7', 'm7', 'TT'];
-export const DIRS = ['up', 'down', 'harm'];
-export const DIR_NAME = { up: 'вверх', down: 'вниз', harm: 'вместе' };
-export const TRACK_NAME = { A: 'Интервалы', B: 'Пение: гаммы и мелодии', C: 'Пение: аккорды' };
-const CHORD_LEVELS = [14, 15, 16, 17];
-
+export const TRACK_NAME = {
+  A: 'Интервалы', B: 'Ступени и лады', C: 'Аккорды', D: 'Фразы', E: 'Гармония', F: 'Голос: моторика',
+};
 export const SKILLS = [];
 
-// Трек A. Открытие: вверх — по цепочке интервалов, вниз — после «вверх» того же интервала, вместе — после «вниз».
+const add = (d) => SKILLS.push({
+  maxStage: 5, readyStage: 3, modalities: ['sing'], singFrom: 1, requires: [], ...d,
+});
+const arr = (x) => (x ? [].concat(x) : []);
+
+// ---------- A. Интервалы ----------
+// «вверх» — цепочка по порядку (по два навыка в работе одновременно), «вниз» — после «вверх», «вместе» — после «вниз»
 A_ORDER.forEach((iv, i) => {
   DIRS.forEach((dir) => {
-    const prev = dir === 'up' ? (i > 0 ? `A:interval:${A_ORDER[i - 1]}:up` : null)
+    const req = dir === 'up' ? (i >= 2 ? `A:interval:${A_ORDER[i - 2]}:up` : i === 1 ? `A:interval:${A_ORDER[0]}:up` : null)
       : dir === 'down' ? `A:interval:${iv}:up` : `A:interval:${iv}:down`;
-    const info = getInterval(iv);
-    SKILLS.push({
-      id: `A:interval:${iv}:${dir}`, kind: 'interval', track: 'A', intervalId: iv, dir,
-      title: `${info.name} · ${DIR_NAME[dir]}`, short: info.short,
-      requires: prev, maxStage: 5, readyStage: 3,
+    add({
+      id: `A:interval:${iv}:${dir}`, track: 'A', family: 'interval', params: { iv, dir },
+      title: `${IV[iv].name} · ${DIR_NAME[dir]}`, requires: arr(req),
+      modalities: dir === 'harm' ? ['hear'] : ['hear', 'sing'], singFrom: 2,
     });
   });
 });
 
-// Треки B/C: 18 существующих уровней вокала как навыки (по цепочке в порядке сложности).
-// Стадии пения в v1: 1 — подпеваю, 2 — фраза → повтор, 3 — по памяти. Выше пока нельзя (maxStage 3),
-// поэтому «освоен» для открытия следующего уровня = стадия 2 и mastery ≥ 0.7.
-ORDERED_LEVELS.forEach((lv, i) => {
-  SKILLS.push({
-    id: `V:level:${lv.id}`, kind: 'vocal', track: CHORD_LEVELS.includes(lv.id) ? 'C' : 'B', levelId: lv.id,
-    title: lv.name, short: lv.name,
-    requires: i > 0 ? `V:level:${ORDERED_LEVELS[i - 1].id}` : null, maxStage: 3, readyStage: 2,
-  });
-});
+// ---------- B. Ступени ----------
+const degTitle = (ctx, d) => `Ступень ${degLabel(ctx, d)} · ${CTX_NAME[ctx]}`;
+const degChain = (ctx, order, firstReq) => order.forEach((d, i) => add({
+  id: `B:degree:${d}:${ctx}`, track: 'B', family: 'degree', params: { ctx, d }, title: degTitle(ctx, d),
+  requires: arr(i === 0 ? firstReq : i === 1 ? `B:degree:${order[0]}:${ctx}` : `B:degree:${order[i - 2]}:${ctx}`),
+  modalities: ['hear', 'sing'], singFrom: 1,
+}));
+degChain('major', DEGREE_ORDER, null);
+degChain('minor', DEGREE_ORDER, 'B:degree:7:major');
+degChain('chrom', CHROM_ORDER, 'B:degree:6:major');
 
+// ---------- B. Лады ----------
+const modeReq = {
+  ionian: ['B:degree:4:major'], aeolian: ['B:mode:ionian', 'B:degree:1:minor'],
+  mixolydian: ['B:mode:aeolian', 'B:degree:b7:chrom'], dorian: ['B:mode:mixolydian'],
+  lydian: ['B:mode:dorian', 'B:degree:s4:chrom'], phrygian: ['B:mode:lydian', 'B:degree:b2:chrom'],
+  locrian: ['B:mode:phrygian'], // тоника нестабильна — открывается последним среди ладов
+  pent_major: ['B:mode:ionian'], pent_minor: ['B:mode:aeolian'], blues: ['B:mode:pent_minor', 'B:degree:s4:chrom'],
+  harm_minor: ['B:mode:aeolian', 'B:degree:7:major'], mel_minor: ['B:mode:harm_minor'],
+};
+[...MODE_ORDER, ...EXTRA_SCALES].forEach((m) => add({
+  id: `B:mode:${m}`, track: 'B', family: 'mode', params: { mode: m }, title: MODES[m].name,
+  requires: modeReq[m], modalities: ['hear', 'sing'], singFrom: 1,
+}));
+
+// ---------- C. Аккорды ----------
+const chordReq = {
+  'maj:root': ['A:interval:M3:up', 'A:interval:P5:up'],
+  'min:root': ['A:interval:m3:up', 'C:chord:maj:root'],
+  'maj:inv': ['C:chord:maj:root'],
+  'min:inv': ['C:chord:min:root', 'C:chord:maj:inv'],
+  'dim:root': ['C:chord:min:inv'],
+  'aug:root': ['C:chord:maj:inv', 'A:interval:M3:up'],
+  'maj7:root': ['C:chord:maj:inv', 'B:degree:7:major'],
+  'dom7:root': ['C:chord:maj:inv', 'B:degree:b7:chrom'],
+  'm7:root': ['C:chord:min:inv', 'C:chord:dom7:root'],
+  'm7b5:root': ['C:chord:m7:root', 'C:chord:dim:root'],
+  'dim7:root': ['C:chord:m7b5:root'],
+};
+const chordSkill = (type, kind) => add({
+  id: `C:chord:${type}:${kind}`, track: 'C', family: 'chord', params: { type, kind },
+  title: kind === 'root' ? CHORDS[type].name : `${CHORDS[type].name} — обращения`,
+  requires: chordReq[`${type}:${kind}`] || [`C:chord:${type}:root`],
+  modalities: ['hear', 'sing'], singFrom: 2,
+});
+['maj', 'min'].forEach((t) => { chordSkill(t, 'root'); });
+['maj', 'min'].forEach((t) => { chordSkill(t, 'inv'); });
+['dim', 'aug', 'maj7', 'dom7', 'm7', 'm7b5', 'dim7'].forEach((t) => chordSkill(t, 'root'));
+['maj7', 'dom7', 'm7', 'm7b5', 'dim7'].forEach((t) => chordSkill(t, 'inv'));
+// аккорды по ступеням: арпеджио на разных ступенях тональности
+[['triad', 3, 'major', ['C:chord:maj:inv', 'C:chord:min:inv', 'B:mode:ionian']],
+  ['triad', 3, 'minor', ['C:bydeg:triad:major', 'B:mode:aeolian']],
+  ['seventh', 4, 'major', ['C:bydeg:triad:major', 'C:chord:maj7:root', 'C:chord:dom7:root', 'C:chord:m7:root']],
+  ['seventh', 4, 'minor', ['C:bydeg:seventh:major', 'C:bydeg:triad:minor', 'C:chord:m7b5:root']],
+].forEach(([kind, size, ctx, req]) => add({
+  id: `C:bydeg:${kind}:${ctx}`, track: 'C', family: 'chordDeg', params: { size, ctx },
+  title: `${size === 3 ? 'Трезвучия' : 'Септаккорды'} по ступеням · ${CTX_NAME[ctx]}`, requires: req,
+}));
+
+// ---------- D. Фразы ----------
+const LENS = [3, 4, 5, 6, 8];
+const echoMode = {
+  major: { mode: 'ionian', req: 'B:degree:3:major' },
+  minor: { mode: 'aeolian', req: 'B:mode:aeolian', after: 'D:echo:len4:major' },
+  dorian: { mode: 'dorian', req: 'B:mode:dorian', after: 'D:echo:len4:minor' },
+  mixolydian: { mode: 'mixolydian', req: 'B:mode:mixolydian', after: 'D:echo:len4:major' },
+};
+Object.entries(echoMode).forEach(([name, cfg]) => LENS.forEach((len, i) => add({
+  id: `D:echo:len${len}:${name}`, track: 'D', family: 'echo', params: { len, mode: cfg.mode, rhythm: 'quarters' },
+  title: `Эхо-фраза из ${len} нот · ${MODES[cfg.mode].name.split(' (')[0].toLowerCase()}`,
+  requires: i === 0 ? [cfg.req, ...arr(cfg.after)] : [`D:echo:len${LENS[i - 1]}:${name}`],
+})));
+add({
+  id: 'D:echo:wide:major', track: 'D', family: 'echo', params: { len: 6, mode: 'ionian', rhythm: 'quarters', wide: true },
+  title: 'Эхо-фраза с широким диапазоном (октава и больше)', requires: ['D:echo:len6:major'],
+});
+[['eighths', 'восьмые', 'D:echo:len4:major'], ['syncopa', 'синкопа', 'D:rhythm:eighths']].forEach(([r, n, req]) => add({
+  id: `D:rhythm:${r}`, track: 'D', family: 'echo', params: { len: 5, mode: 'ionian', rhythm: r },
+  title: `Ритм в фразе: ${n}`, requires: [req],
+}));
+
+// ---------- E. Гармония ----------
+const eReq = {
+  'tone:3': ['C:chord:maj:inv', 'C:chord:min:inv'], 'tone:7': ['E:tone:3', 'C:chord:dom7:root'],
+  'tone:9': ['E:tone:7'], 'tone:13': ['E:tone:9'],
+  'roots:IVviIV': ['E:tone:3', 'B:degree:6:major'], 'roots:iiVI': ['E:roots:IVviIV', 'E:tone:7'],
+  'roots:blues': ['E:roots:iiVI', 'B:degree:b7:chrom'], 'guide:iiVI': ['E:tone:7', 'E:roots:iiVI'],
+  'voice2:third': ['D:echo:len5:major', 'E:tone:3'], 'voice2:sixth': ['E:voice2:third'],
+};
+const eAdd = (key, title, params) => {
+  const [fam, v] = key.split(':');
+  add({ id: `E:${key}`, track: 'E', family: `harm_${fam}`, params: { ...params, v }, title, requires: eReq[key] });
+};
+eAdd('tone:3', 'Терция аккорда над басом', { tone: 3 });
+eAdd('tone:7', 'Септима аккорда над басом', { tone: 7 });
+eAdd('tone:9', 'Нона аккорда над басом', { tone: 9 });
+eAdd('tone:13', 'Тринадцатая ступень аккорда над басом', { tone: 13 });
+eAdd('roots:IVviIV', 'Корни прогрессии I–V–vi–IV', { prog: 'IVviIV' });
+eAdd('roots:iiVI', 'Корни прогрессии ii–V–I', { prog: 'iiVI' });
+eAdd('roots:blues', 'Корни 12-тактового блюза', { prog: 'blues' });
+eAdd('guide:iiVI', 'Гайд-тоны (3→7→3) в ii–V–I', {});
+eAdd('voice2:third', 'Второй голос: терция над мелодией', { interval: 'third' });
+eAdd('voice2:sixth', 'Второй голос: секста над мелодией', { interval: 'sixth' });
+
+// ---------- F. Голосовая моторика ----------
+[['hold', 'Удержание ноты', []], ['siren', 'Сирена вверх и вниз', ['F:hold']], ['attack', 'Точное попадание с первого раза', ['F:hold']],
+  ['dynamics', 'Динамика: крещендо на одной ноте', ['F:attack']], ['range', 'Расширение диапазона', ['F:siren', 'F:attack']],
+].forEach(([k, title, req]) => add({
+  id: `F:${k}`, track: 'F', family: 'motor', params: { kind: k }, title, requires: req,
+}));
+
+// ---------- служебное ----------
 export const SKILL_BY_ID = Object.fromEntries(SKILLS.map((s) => [s.id, s]));
+export const hasHear = (def) => def.modalities.includes('hear');
+export const hasSing = (def) => def.modalities.includes('sing');
+export { ROMAN, DEGREES };

@@ -1,29 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
-import IntervalsSettings from './components/IntervalsSettings.jsx';
-import IntervalsExercise from './components/IntervalsExercise.jsx';
+import Practice from './components/Practice.jsx';
 import Vocal from './components/Vocal.jsx';
 import Achievements from './components/Achievements.jsx';
 import Trainer from './components/Trainer.jsx';
 import { ensureStates, peekStates } from './trainer/store.js';
 import { buildPlan } from './trainer/engine.js';
 import { localDay, daysWord } from './streak.js';
-import { createInitialProgress, computeUnlockedIds, DEFAULT_ENABLED, UNLOCK_ORDER } from './audio/exerciseEngine.js';
 import { api } from './api.js';
 import './index.css';
 
-const DEFAULT_SETTINGS = {
-  enabled_intervals: [...DEFAULT_ENABLED],
-  fixed_root: null,
-  direction_mode: 'both',
-  instrument: 'piano',
-};
-
-// screen: 'home' | 'ear-tab' | 'interval-settings' | 'interval-exercise' | 'vocal' | 'achievements' | 'trainer'
+// screen: 'home' | 'practice' | 'vocal' | 'achievements' | 'trainer'
 export default function App() {
   const [screen, setScreen] = useState('home');
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
-  const [progress, setProgress] = useState(createInitialProgress(DEFAULT_ENABLED));
-  const [loaded, setLoaded] = useState(false);
   const [streak, setStreak] = useState(null); // { current, best, total, today_done }
   const streakDayRef = useRef('');
   const [trainerStates, setTrainerStates] = useState(peekStates()); // для строки превью под кнопкой «Тренировка дня»
@@ -42,16 +30,6 @@ export default function App() {
       try { tg.disableVerticalSwipes?.(); } catch (e) {}
     }
 
-    Promise.all([api.getSettings().catch(() => DEFAULT_SETTINGS), api.getProgress().catch(() => ({}))])
-      .then(([s, p]) => {
-        setSettings(s);
-        // добираем прогресс дефолтными нулями для интервалов, у которых ещё нет записи
-        const merged = createInitialProgress(UNLOCK_ORDER);
-        Object.assign(merged, p);
-        setProgress(merged);
-        setLoaded(true);
-      });
-
     loadStreak();
     ensureStates().then(setTrainerStates).catch(() => {});
     window.addEventListener('activity-changed', loadStreak);
@@ -63,17 +41,6 @@ export default function App() {
     if (screen === 'home' && streakDayRef.current && streakDayRef.current !== localDay()) loadStreak();
     if (screen === 'home' && peekStates()) setTrainerStates(peekStates()); // после тренировки состояние обновилось
   }, [screen]);
-
-  const unlockedIds = computeUnlockedIds(settings.enabled_intervals, progress);
-
-  const saveSettings = (next) => {
-    setSettings(next);
-    api.putSettings(next).catch(() => {});
-  };
-
-  if (!loaded) {
-    return <div className="app screen center-col"><p className="muted">Загрузка…</p></div>;
-  }
 
   return (
     <div className={`app ${screen === 'vocal' ? 'wide' : ''}`}>
@@ -88,12 +55,12 @@ export default function App() {
             </span>
             <span className="muted">›</span>
           </button>
-          <button className="card-btn" onClick={() => setScreen('ear-tab')}>
-            <span>🎧 Развитие слуха</span>
+          <button className="card-btn" onClick={() => setScreen('practice')}>
+            <span>🎧 Свободная практика</span>
             <span className="muted">›</span>
           </button>
           <button className="card-btn" onClick={() => setScreen('vocal')}>
-            <span>🎤 Вокал — интонирование</span>
+            <span>🎤 Вокал — упражнения по уровням</span>
             <span className="muted">›</span>
           </button>
           <button className="card-btn" onClick={() => setScreen('achievements')}>
@@ -103,35 +70,7 @@ export default function App() {
         </div>
       )}
 
-      {screen === 'ear-tab' && (
-        <div className="screen">
-          <button className="back-btn" onClick={() => setScreen('home')}>‹ Назад</button>
-          <h2 style={{ marginBottom: 16 }}>Развитие слуха</h2>
-          <button className="card-btn" onClick={() => setScreen('interval-settings')}>
-            <span>Интервалы</span>
-            <span className="muted">›</span>
-          </button>
-        </div>
-      )}
-
-      {screen === 'interval-settings' && (
-        <IntervalsSettings
-          settings={settings}
-          onChange={saveSettings}
-          onStart={() => setScreen('interval-exercise')}
-          onBack={() => setScreen('ear-tab')}
-        />
-      )}
-
-      {screen === 'interval-exercise' && (
-        <IntervalsExercise
-          settings={settings}
-          unlockedIds={unlockedIds}
-          progress={progress}
-          setProgress={setProgress}
-          onBack={() => setScreen('interval-settings')}
-        />
-      )}
+      {screen === 'practice' && <Practice onBack={() => setScreen('home')} />}
 
       {screen === 'vocal' && <Vocal onBack={() => setScreen('home')} />}
 
@@ -145,14 +84,15 @@ export default function App() {
 // Плашка серии на главном экране
 function StreakBanner({ streak }) {
   if (!streak) return null;
-  const { current, today_done: done } = streak;
+  const { current, today_done: done, frozen } = streak;
   if (current === 0) {
     return <div className="streak-banner idle">Позанимайся сегодня — начнётся новая серия</div>;
   }
   return (
     <div className="streak-banner">
       <span>🔥 Вы занимаетесь {current} {daysWord(current)} подряд</span>
-      {!done && <span className="muted">позанимайся сегодня, чтобы не прервать серию</span>}
+      {frozen && <span className="muted">❄ вчерашний пропуск прикрыт заморозкой — позанимайся сегодня</span>}
+      {!done && !frozen && <span className="muted">позанимайся сегодня, чтобы не прервать серию</span>}
     </div>
   );
 }

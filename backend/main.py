@@ -137,6 +137,26 @@ async def init_db(p: asyncpg.Pool):
             )
         """)
         await conn.execute("CREATE INDEX IF NOT EXISTS session_log_user_idx ON session_log (user_id, day)")
+        # настройки тренера пользователя: диапазон голоса и когда был последний контрольный срез
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS trainer_meta (
+                user_id BIGINT PRIMARY KEY,
+                voice_lo SMALLINT,
+                voice_hi SMALLINT,
+                last_control_sessions INT NOT NULL DEFAULT 0
+            )
+        """)
+        # контрольные срезы: точность БЕЗ подсказок по навыку в день среза
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS control_log (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                skill_id TEXT NOT NULL,
+                accuracy REAL NOT NULL
+            )
+        """)
+        await conn.execute("CREATE INDEX IF NOT EXISTS control_log_user_idx ON control_log (user_id, day)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS vocal_progress (
                 user_id BIGINT NOT NULL,
@@ -147,6 +167,7 @@ async def init_db(p: asyncpg.Pool):
                 PRIMARY KEY (user_id, level_id)
             )
         """)
+
 
 
 @asynccontextmanager
@@ -580,6 +601,56 @@ async def post_activity(user_id: int, payload: ActivityPayload):
     return {"ok": True}
 
 
+def _week(d: date):
+    iso = d.isocalendar()
+    return (iso[0], iso[1])
+
+
+def streak_stats(days: List[date], t: date) -> dict:
+    """Серия занятий с «заморозкой»: раз в неделю один пропущенный день не обнуляет серию
+    (заморозка применяется сама). Считаются только дни с занятиями; замороженный день серию не удлиняет."""
+    have = set(days)
+    # лучшая серия: идём по дням вперёд
+    best = run = 0
+    used: set = set()
+    prev = None
+    for d in sorted(have):
+        gap = (d - prev).days if prev is not None else None
+        if gap == 1:
+            run += 1
+        elif gap == 2 and _week(prev + timedelta(days=1)) not in used:
+            used.add(_week(prev + timedelta(days=1)))
+            run += 1
+        else:
+            run, used = 1, set()
+        best = max(best, run)
+        prev = d
+    # текущая серия: от последнего дня занятий назад
+    past = [d for d in have if d <= t]
+    current, frozen_yesterday, week_used = 0, False, set()
+    if past:
+        last = max(past)
+        lag = (t - last).days
+        alive = lag <= 1
+        if lag == 2 and _week(t - timedelta(days=1)) not in week_used:
+            alive, frozen_yesterday = True, True          # вчера пропущен — заморозка прикрывает его
+            week_used.add(_week(t - timedelta(days=1)))
+        if alive:
+            d = last
+            current = 1
+            while True:
+                if (d - timedelta(days=1)) in have:
+                    d -= timedelta(days=1); current += 1; continue
+                gap_day = d - timedelta(days=1)
+                if (d - timedelta(days=2)) in have and _week(gap_day) not in week_used:
+                    week_used.add(_week(gap_day)); d -= timedelta(days=2); current += 1; continue
+                break
+    return {
+        "current": current, "best": best, "total": len(have), "today_done": t in have,
+        "frozen": frozen_yesterday, "freeze_available": _week(t) not in week_used,
+    }
+
+
 @app.get("/api/{user_id}/activity")
 async def get_activity(user_id: int, today: str):
     try:
@@ -588,24 +659,7 @@ async def get_activity(user_id: int, today: str):
         raise HTTPException(status_code=422, detail="bad today")
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT day FROM activity_days WHERE user_id = $1 ORDER BY day", user_id)
-    days = [r["day"] for r in rows]
-    have = set(days)
-    # текущая серия: считаем назад от сегодня; если сегодня ещё не занимался, серия жива, пока не кончился день
-    cur_end = t if t in have else (t - timedelta(days=1) if (t - timedelta(days=1)) in have else None)
-    current = 0
-    if cur_end is not None:
-        d = cur_end
-        while d in have:
-            current += 1
-            d -= timedelta(days=1)
-    best = run = 0
-    prev = None
-    for d in days:
-        run = run + 1 if prev is not None and (d - prev).days == 1 else 1
-        best = max(best, run)
-        prev = d
-    return {"current": current, "best": best, "total": len(days), "today_done": t in have}
-
+    return streak_stats([r["day"] for r in rows], t)
 
 
 # ---------- Тренировка дня (адаптивный тренер) ----------
@@ -637,7 +691,7 @@ class SessionEndPayload(BaseModel):
     planned: int = Field(ge=1, le=30)
     done: int = Field(ge=0, le=30)
     minutes: float = Field(ge=0, le=240, default=0)
-    source: str = Field(default="plan", pattern=r"^(plan|minimum)$")
+    source: str = Field(default="plan", pattern=r"^(plan|minimum|extra)$")
 
 
 class ResetSkillPayload(BaseModel):
@@ -678,7 +732,17 @@ async def trainer_state(user_id: int):
         rows = await conn.fetch(
             "SELECT skill_id, stage, mastery, box, due_at, attempts, recent, stage_sessions, last_session, "
             "changed_at, confusions, unlocked FROM skill_state WHERE user_id = $1", user_id)
-    return {"skills": [{
+    async with pool.acquire() as conn:
+        meta = await conn.fetchrow(
+            "SELECT voice_lo, voice_hi, last_control_sessions FROM trainer_meta WHERE user_id = $1", user_id)
+        sessions = await conn.fetchval("SELECT count(*) FROM session_log WHERE user_id = $1 AND source <> 'extra' AND done_blocks::float / planned_blocks >= 0.7", user_id)
+        control = await conn.fetch("SELECT day, round(avg(accuracy)::numeric, 3) AS acc FROM control_log WHERE user_id = $1 GROUP BY day ORDER BY day DESC LIMIT 6", user_id)
+    return {"meta": {
+        "voice": {"lo": meta["voice_lo"], "hi": meta["voice_hi"]} if meta and meta["voice_lo"] is not None else None,
+        "sessions": int(sessions or 0),
+        "last_control_sessions": meta["last_control_sessions"] if meta else 0,
+        "control": [{"day": c["day"].isoformat(), "acc": float(c["acc"])} for c in control],
+    }, "skills": [{
         "id": r["skill_id"], "st": r["stage"], "ms": round(float(r["mastery"]), 4), "bx": r["box"],
         "du": r["due_at"].isoformat() if r["due_at"] else None, "at": r["attempts"],
         "rc": json.loads(r["recent"]), "ss": r["stage_sessions"], "ls": r["last_session"],
@@ -727,6 +791,48 @@ async def trainer_session_end(user_id: int, payload: SessionEndPayload):
 async def trainer_reset_skill(user_id: int, payload: ResetSkillPayload):
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM skill_state WHERE user_id = $1 AND skill_id = $2", user_id, payload.skill_id)
+    return {"ok": True}
+
+
+
+class MetaPayload(BaseModel):
+    voice_lo: int = Field(ge=24, le=96)
+    voice_hi: int = Field(ge=24, le=96)
+
+
+@app.post("/api/{user_id}/trainer/meta")
+async def trainer_meta_set(user_id: int, p: MetaPayload):
+    """Комфортный диапазон голоса (MIDI-ноты) — по нему тренер подбирает тональности."""
+    if p.voice_hi - p.voice_lo < 7:
+        raise HTTPException(status_code=422, detail="range too narrow")
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO trainer_meta (user_id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
+        await conn.execute("UPDATE trainer_meta SET voice_lo = $2, voice_hi = $3 WHERE user_id = $1", user_id, p.voice_lo, p.voice_hi)
+    return {"ok": True}
+
+
+class ControlRow(BaseModel):
+    skill_id: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9:_.\-]+$")
+    accuracy: float = Field(ge=0, le=1)
+
+
+class ControlPayload(BaseModel):
+    day: str
+    rows: List[ControlRow] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/api/{user_id}/trainer/control")
+async def trainer_control(user_id: int, p: ControlPayload):
+    d = _opt_date(p.day)
+    if d is None or abs((d - date.today()).days) > 1:
+        raise HTTPException(status_code=400, detail="day out of range")
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            for r in p.rows:
+                await conn.execute("INSERT INTO control_log (user_id, day, skill_id, accuracy) VALUES ($1,$2,$3,$4)", user_id, d, r.skill_id, r.accuracy)
+            sessions = await conn.fetchval("SELECT count(*) FROM session_log WHERE user_id = $1 AND source <> 'extra' AND done_blocks::float / planned_blocks >= 0.7", user_id)
+            await conn.execute("INSERT INTO trainer_meta (user_id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
+            await conn.execute("UPDATE trainer_meta SET last_control_sessions = $2 WHERE user_id = $1", user_id, int(sessions or 0))
     return {"ok": True}
 
 

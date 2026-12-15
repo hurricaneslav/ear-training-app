@@ -1,97 +1,161 @@
 import { useState, useEffect, useRef } from 'react';
-import IntervalBlock from './IntervalBlock.jsx';
-import VocalBlock from './VocalBlock.jsx';
+import HearRunner from './HearRunner.jsx';
+import SingRunner from './SingRunner.jsx';
+import EntryTest from './EntryTest.jsx';
 import { api } from '../api.js';
 import { localDay } from '../streak.js';
 import { unlockAudioContext } from '../audio/synth.js';
-import { ensureStates, peekStates, setStates } from '../trainer/store.js';
-import { buildPlan, replaceBlock, applyBlock, toApi } from '../trainer/engine.js';
-import { SKILL_BY_ID, TRACK_NAME } from '../trainer/skills.js';
+import {
+  ensureStates, peekStates, setStates, peekMeta, patchMeta, getNoMic, setNoMic, voiceRange, hasVoiceRange, updateVoiceRange, getMinutes, setMinutes,
+} from '../trainer/store.js';
+import {
+  CFG, buildPlan, buildControlPlan, nextBlocks, replaceBlock, applyBlock, refreshUnlocks, toApi, newState, isReady,
+} from '../trainer/engine.js';
+import { SKILLS, SKILL_BY_ID, TRACK_NAME } from '../trainer/skills.js';
+import { singFeasible } from '../trainer/material.js';
+import { noteName } from '../trainer/theory.js';
+import { STAGE_NAME } from '../trainer/singPlan.js';
 
-const ROLE_NAME = { warmup: 'Разминка', main: 'Основной блок', weak: 'Слабое место', final: 'Финал — лёгкий' };
-const STAGE_TEXT = {
-  interval: ['2 варианта ответа', '4 варианта, корень один', '6 вариантов, корень один', '8 вариантов, корень меняется', '8 вариантов, послушать один раз'],
-  vocal: ['подпеваешь вместе со звуком', 'сначала фраза, потом повторяешь', 'по памяти — звучит только тоника'],
-};
+const ROLE_NAME = { warmup: 'Разминка', main: 'Основной блок', weak: 'Слабое место', final: 'Финал — лёгкий', extra: 'Продолжение', control: 'Контрольный срез' };
+const HEAR_STAGE = ['2 варианта ответа', '4 варианта, корень один', '6 вариантов, корень один', '8 вариантов, корень меняется', '8 вариантов, послушать один раз'];
 const isIOS = () => typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
 const pct = (x) => `${Math.round(x * 100)}%`;
 const titleOf = (id) => (SKILL_BY_ID[id] ? SKILL_BY_ID[id].title : id);
-const blockTitle = (b) => (b.kind === 'vocal' ? `Пение · ${b.title}` : b.title); // уровень «Разминка» не путаем с ролью блока
-const newSessionId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const blockTitle = (b) => `${b.modality === 'sing' ? '🎤' : '🎧'} ${b.title}`;
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const nowMin = () => Date.now() / 60000;
 
 export default function Trainer({ onBack }) {
-  const [phase, setPhase] = useState('loading'); // loading | error | home | intro | run | summary
+  const [phase, setPhase] = useState('loading'); // loading | error | home | intro | run | summary | entry | map
   const [states, setLocal] = useState(null);
   const [plan, setPlan] = useState(null);
   const [idx, setIdx] = useState(0);
   const [doneCount, setDoneCount] = useState(0);
   const [lastBlock, setLastBlock] = useState(null);
   const [summary, setSummary] = useState(null);
-  const [endArm, setEndArm] = useState(false); // двойной тап «закончить» вместо confirm() (в webview он ненадёжен)
-  const sessionRef = useRef({ id: '', startedAt: 0, mode: 'plan', startStates: null, events: [], touched: new Set() });
+  const [endless, setEndless] = useState(false);
+  const [noMic, setNoMicState] = useState(getNoMic());
+  const [range, setRange] = useState(voiceRange());
+  const [minutes, setMinutesState] = useState(getMinutes());
+  const [rangeEdit, setRangeEdit] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [endArm, setEndArm] = useState(false);
+  const sr = useRef({ id: '', chunkId: '', startedAt: 0, mode: 'plan', startStates: null, events: [], touched: new Set(), controlRows: [], baseLen: 0, baseDone: null, baseSent: false, extraSent: 0 });
   const today = localDay();
 
   const load = () => {
     setPhase('loading');
-    ensureStates().then((s) => { setLocal(s); setPhase('home'); }).catch(() => setPhase('error'));
+    ensureStates().then((s) => { setLocal(s); setRange(voiceRange()); setPhase('home'); }).catch(() => setPhase('error'));
   };
   useEffect(() => { const c = peekStates(); if (c) { setLocal(c); setPhase('home'); } else load(); /* eslint-disable-next-line */ }, []);
 
-  const preview = states ? buildPlan({ states, today }) : null;
+  const mic = !noMic;
+  const meta = peekMeta() || {};
+  const preview = states ? buildPlan({ states, today, range, mic, length: minutes }) : null;
+  const controlDue = (meta.sessions || 0) >= (meta.last_control_sessions || 0) + CFG.CONTROL_EVERY && (meta.sessions || 0) > 0;
 
+  // ---------- старт ----------
   const start = (mode) => {
     unlockAudioContext(); // синхронно в тапе — нужно iOS
-    const p = buildPlan({ states, today, mode });
-    sessionRef.current = { id: newSessionId(), startedAt: Date.now(), mode, startStates: states, events: [], touched: new Set() };
-    setPlan(p); setIdx(0); setDoneCount(0); setLastBlock(null); setSummary(null);
+    const p = mode === 'control' ? buildControlPlan({ states, today, range, mic }) : buildPlan({ states, today, mode, range, mic, length: minutes });
+    if (!p.blocks.length) { setNotice(mode === 'control' ? 'Для контрольного среза пока мало освоенных навыков — позанимайся ещё.' : 'Не нашёл упражнений под твои настройки.'); return; }
+    sr.current = { id: newId(), chunkId: newId(), startedAt: Date.now(), mode, startStates: states, events: [], touched: new Set(), controlRows: [], baseLen: p.blocks.length, baseDone: null, baseSent: false, extraSent: 0 };
+    setPlan(p); setIdx(0); setDoneCount(0); setLastBlock(null); setSummary(null); setEndless(false); setNotice('');
     setPhase('intro');
   };
 
+  // ---------- результат блока ----------
   const blockDone = (items, info) => {
-    const sr = sessionRef.current;
-    const res = applyBlock(states, items, { sessionId: sr.id, today });
-    setLocal(res.states); setStates(res.states);
-    res.touched.forEach((id) => sr.touched.add(id));
-    sr.events.push(...res.events);
-    api.postBlockResult(res.touched.map((id) => toApi(res.states[id]))).catch(() => {});
+    const s = sr.current, block = plan.blocks[idx];
+    let res = { states, touched: [], events: [] };
+    if (block.control) { // контрольный срез: результаты НЕ меняют состояние навыков, только пишутся в журнал среза
+      items.forEach((it) => { if (it.results.length) s.controlRows.push({ skill_id: it.skillId, accuracy: it.results.reduce((a, b) => a + b, 0) / it.results.length }); });
+    } else {
+      res = applyBlock(states, items, { sessionId: s.chunkId, today });
+      setLocal(res.states); setStates(res.states);
+      res.touched.forEach((id) => s.touched.add(id));
+      s.events.push(...res.events);
+      if (res.touched.length) api.postBlockResult(res.touched.map((id) => toApi(res.states[id]))).catch(() => {});
+    }
     const n = doneCount + 1;
     setDoneCount(n);
-    setLastBlock(info && info.total != null ? `Прошлый блок: ${info.score} из ${info.total}` : 'Прошлый блок записан');
-    if (idx + 1 >= plan.blocks.length) finishSession(n, res.states); else { setIdx(idx + 1); setPhase('intro'); }
+    setLastBlock(info && info.text ? info.text : info && info.total != null ? `Прошлый блок: ${info.score} из ${info.total}` : 'Прошлый блок записан');
+    if (idx + 1 < plan.blocks.length) { setIdx(idx + 1); setPhase('intro'); return; }
+    if (endless && !block.control) { // бесконечный режим: дописываем ещё блоки по той же прогрессии
+      const ext = nextBlocks({ states: res.states, today, count: 2, recent: plan.blocks.map((b) => b.skillId), prevModality: block.modality, seed: s.id + plan.blocks.length, range, mic });
+      if (ext.length) { s.chunkId = newId(); setPlan({ ...plan, blocks: [...plan.blocks, ...ext] }); setIdx(idx + 1); setPhase('intro'); return; }
+    }
+    finishSegment(n, res.states);
   };
 
-  const finishSession = (n, finalStates) => {
-    const sr = sessionRef.current;
+  // ---------- конец тренировки / отрезка ----------
+  const finishSegment = (n, finalStates) => {
+    const s = sr.current;
     const done = n == null ? doneCount : n;
     const cur = finalStates || states;
-    const minutes = Math.max(0.1, Math.round(((Date.now() - sr.startedAt) / 60000) * 10) / 10);
-    // «что стало лучше»: самое заметное приращение mastery за сессию
-    const gains = [...sr.touched].map((id) => {
-      const before = sr.startStates[id], after = cur[id];
+    const minutes = Math.max(0.1, Math.round((nowMin() - s.startedAt / 60000) * 10) / 10);
+    const gains = [...s.touched].map((id) => {
+      const before = s.startStates[id], after = cur[id];
       return { id, from: before ? before.mastery : 0, to: after ? after.mastery : 0, fresh: !before || before.attempts === 0 };
     }).filter((g) => g.to - g.from >= 0.03 && !g.fresh).sort((a, b) => (b.to - b.from) - (a.to - a.from));
+    const ctl = s.controlRows.length ? s.controlRows : null;
     setSummary({
-      done, planned: plan ? plan.blocks.length : 0, minutes,
-      best: gains[0] || null,
-      promoted: sr.events.filter((e) => e.type === 'promoted'),
-      demoted: sr.events.filter((e) => e.type === 'demoted'),
-      unlocked: sr.events.filter((e) => e.type === 'unlocked'),
+      done, planned: s.baseLen, minutes, best: gains[0] || null,
+      promoted: s.events.filter((e) => e.type === 'promoted'), demoted: s.events.filter((e) => e.type === 'demoted'), unlocked: s.events.filter((e) => e.type === 'unlocked'),
+      control: ctl ? { rows: ctl, mean: ctl.reduce((a, r) => a + r.accuracy, 0) / ctl.length } : null,
+      extra: Math.max(0, done - s.baseLen),
     });
-    if (done > 0 && plan) {
-      api.postSessionEnd({ day: today, planned: plan.blocks.length, done, minutes, source: sr.mode === 'minimum' ? 'minimum' : 'plan' })
+    if (!s.baseSent && done > 0) {
+      s.baseSent = true; s.baseDone = Math.min(done, s.baseLen); s.baseMinutes = minutes;
+      api.postSessionEnd({ day: today, planned: s.baseLen, done: s.baseDone, minutes, source: s.mode === 'minimum' ? 'minimum' : 'plan' })
         .then(() => window.dispatchEvent(new Event('activity-changed'))).catch(() => {});
+      if (ctl) api.postControl(today, ctl).then(() => patchMeta({ last_control_sessions: (peekMeta() || {}).sessions || 0 })).catch(() => {});
+      patchMeta({ sessions: ((peekMeta() || {}).sessions || 0) + (done / s.baseLen >= 0.7 ? 1 : 0) });
     }
     setPhase('summary');
   };
 
-  const endClick = () => {
-    if (phase === 'run' && !endArm) { setEndArm(true); setTimeout(() => setEndArm(false), 3000); return; }
-    setEndArm(false);
-    finishSession();
+  const leave = () => { // выход: продолжение сверх плана пишем в журнал одной записью (в счёт «сессий» не идёт)
+    const s = sr.current;
+    const extra = s.baseSent ? Math.max(0, doneCount - (s.baseDone || 0)) - s.extraSent : 0;
+    if (extra > 0) { s.extraSent += extra; api.postSessionEnd({ day: today, planned: extra, done: extra, minutes: Math.max(0.1, Math.round((nowMin() - s.startedAt / 60000) * 10) / 10), source: 'extra' }).catch(() => {}); }
+    onBack();
   };
 
-  const skipBlock = () => { // «другое»: заменяет блок без штрафа
-    setPlan(replaceBlock({ states, today, plan, index: idx }));
+  const continueMore = (count, endlessFlag) => {
+    unlockAudioContext();
+    const s = sr.current;
+    const ext = nextBlocks({ states, today, count, recent: plan.blocks.map((b) => b.skillId), prevModality: plan.blocks[plan.blocks.length - 1] && plan.blocks[plan.blocks.length - 1].modality, seed: s.id + plan.blocks.length, range, mic });
+    if (!ext.length) { setNotice('Больше нечего предложить под твои настройки.'); return; }
+    s.chunkId = newId();
+    setPlan({ ...plan, blocks: [...plan.blocks, ...ext] });
+    setIdx(plan.blocks.length); setEndless(endlessFlag); setSummary(null); setPhase('intro');
+  };
+
+  const skipBlock = () => { setPlan(replaceBlock({ states, today, plan, index: idx, range, mic })); setPhase('intro'); };
+  const endClick = () => {
+    if (phase === 'run' && !endArm) { setEndArm(true); setTimeout(() => setEndArm(false), 3000); return; }
+    setEndArm(false); setEndless(false); finishSegment();
+  };
+
+  const pickMinutes = (v) => { setMinutes(v); setMinutesState(v); };
+  const toggleMic = () => { const v = !noMic; setNoMic(v); setNoMicState(v); };
+  const changeRange = (r) => setRange(updateVoiceRange(r));
+  const onRangeUpdate = (side, value) => {
+    const r = { ...range };
+    if (side === 'hi') r.hi = Math.min(value, range.hi + 1); else r.lo = Math.max(value, range.lo - 1); // расширяем осторожно: не больше чем на полутон за раз
+    setRange(updateVoiceRange(r));
+  };
+
+  const finishEntry = ({ range: r, patch }) => {
+    setRange(updateVoiceRange(r));
+    let st = { ...states };
+    Object.entries(patch || {}).forEach(([id, o]) => { st[id] = { ...(st[id] || newState(id, true)), ...o, unlocked: true }; });
+    st = refreshUnlocks(st).states;
+    setLocal(st); setStates(st);
+    const changed = Object.keys(patch || {}).concat(Object.keys(st).filter((id) => !states[id] || (st[id].unlocked && !states[id].unlocked)));
+    if (changed.length) api.postBlockResult([...new Set(changed)].map((id) => toApi(st[id]))).catch(() => {});
+    setPhase('home');
   };
 
   // ---------------- экраны ----------------
@@ -105,6 +169,8 @@ export default function Trainer({ onBack }) {
       </div>
     );
   }
+  if (phase === 'entry') return <EntryTest onFinish={finishEntry} onCancel={() => setPhase('home')} />;
+  if (phase === 'map') return <SkillMap states={states} range={range} mic={mic} onBack={() => setPhase('home')} />;
 
   if (phase === 'home') {
     return (
@@ -112,37 +178,80 @@ export default function Trainer({ onBack }) {
         <button className="back-btn" onClick={onBack}>‹ Назад</button>
         <h2>🎯 Тренировка дня</h2>
         <p className="muted" style={{ marginTop: 4 }}>{preview.minutes} минут · {preview.blocks.length} блоков · цель: {preview.goal}</p>
-        <button className="big-btn primary" style={{ marginTop: 14 }} onClick={() => start('full')}>▶ Начать тренировку</button>
-        <button className="big-btn" onClick={() => start('minimum')}>Только минимум (≈5 минут)</button>
+        {notice && <p className="vocal-error">{notice}</p>}
+        {!hasVoiceRange() && !noMic && (
+          <div className="card" style={{ marginTop: 10 }}>
+            <div>Настрой тренер под свой голос</div>
+            <p className="muted" style={{ margin: '4px 0 8px' }}>Входной тест (5 минут) замерит комфортный диапазон — иначе упражнения могут получаться слишком высокими или низкими.</p>
+            <button className="big-btn" style={{ margin: 0 }} onClick={() => setPhase('entry')}>Пройти входной тест</button>
+          </div>
+        )}
+        <button className="big-btn primary" style={{ marginTop: 14 }} onClick={() => start('full')} disabled={!preview.blocks.length}>▶ Начать тренировку</button>
+        <button className="big-btn" onClick={() => start('minimum')} disabled={!preview.blocks.length}>Только минимум (≈5 минут)</button>
+        {controlDue && <button className="big-btn" onClick={() => start('control')}>📏 Контрольный срез — без подсказок (≈8 минут)</button>}
         <p className="muted" style={{ marginTop: 4 }}>«Минимум» — разминка и слабое место. Он тоже сохраняет серию дней.</p>
+
+        <div className="section-title">Настройки тренировки</div>
+        <div className="vocal-hist">
+          <span>Диапазон голоса</span><span>{noteName(range.lo)}–{noteName(range.hi)}</span>
+          <button className="pill" onClick={() => setRangeEdit(!rangeEdit)}>{rangeEdit ? 'готово' : 'изменить'}</button>
+        </div>
+        {rangeEdit && (
+          <div className="card">
+            <div className="vocal-hist"><span>Низ</span><span>{noteName(range.lo)}</span><span><button className="pill" onClick={() => changeRange({ ...range, lo: range.lo - 1 })}>−</button> <button className="pill" onClick={() => changeRange({ ...range, lo: range.lo + 1 })}>+</button></span></div>
+            <div className="vocal-hist"><span>Верх</span><span>{noteName(range.hi)}</span><span><button className="pill" onClick={() => changeRange({ ...range, hi: range.hi - 1 })}>−</button> <button className="pill" onClick={() => changeRange({ ...range, hi: range.hi + 1 })}>+</button></span></div>
+            <button className="link-btn" onClick={() => setPhase('entry')}>измерить заново по голосу</button>
+          </div>
+        )}
+        <div className="vocal-hist">
+          <span>🎧 Без микрофона (только слух)</span><span />
+          <button className={`pill ${noMic ? 'on' : ''}`} onClick={toggleMic}>{noMic ? 'включено' : 'выключено'}</button>
+        </div>
+        <div className="vocal-hist">
+          <span>Длительность</span><span />
+          <span>{[10, 15, 20].map((m) => <button key={m} className={`pill ${minutes === m ? 'on' : ''}`} onClick={() => pickMinutes(m)}>{m}</button>)}</span>
+        </div>
+        <button className="link-btn" onClick={() => setPhase('map')}>карта навыков</button>
 
         <div className="section-title">План на сегодня</div>
         {preview.blocks.map((b, i) => (
-          <div key={i} className="vocal-hist">
-            <span>{ROLE_NAME[b.role]}</span><span>{blockTitle(b)}</span><span className="muted">{TRACK_NAME[b.track]}</span>
-          </div>
+          <div key={i} className="vocal-hist"><span>{ROLE_NAME[b.role]}</span><span>{blockTitle(b)}</span><span className="muted">{TRACK_NAME[b.track]}</span></div>
         ))}
       </div>
     );
   }
 
   if (phase === 'summary' && summary) {
+    const full = summary.done / Math.max(1, summary.planned) >= 0.7;
     return (
       <div className="screen">
-        <h2>{summary.done > 0 ? 'Тренировка завершена' : 'Тренировка прервана'}</h2>
-        <p className="muted" style={{ marginTop: 4 }}>{summary.done} из {summary.planned} блоков · {summary.minutes} мин</p>
+        <h2>{summary.control ? 'Контрольный срез' : summary.done > 0 ? 'Тренировка завершена' : 'Тренировка прервана'}</h2>
+        <p className="muted" style={{ marginTop: 4 }}>{summary.done} блоков{summary.extra > 0 ? ` (из них ${summary.extra} сверх плана)` : ` из ${summary.planned}`} · {summary.minutes} мин</p>
         <div className="card" style={{ marginTop: 14 }}>
-          {summary.best
+          {summary.control && (
+            <>
+              <div>📏 Без подсказок: {pct(summary.control.mean)}</div>
+              {summary.control.rows.map((r) => <div key={r.skill_id} className="muted" style={{ marginTop: 4 }}>{titleOf(r.skill_id)}: {pct(r.accuracy)}</div>)}
+              <div className="muted" style={{ marginTop: 6 }}>Срез не меняет стадии навыков — это честная точка отсчёта.</div>
+            </>
+          )}
+          {!summary.control && (summary.best
             ? <div>📈 {titleOf(summary.best.id)}: {pct(summary.best.from)} → {pct(summary.best.to)}</div>
-            : <div>{summary.done > 0 ? 'Прогресс копится — результаты записаны в статистику навыков.' : 'Ни один блок не пройден — ничего не записано.'}</div>}
+            : <div>{summary.done > 0 ? 'Прогресс копится — результаты записаны в статистику навыков.' : 'Ни один блок не пройден — ничего не записано.'}</div>)}
           {summary.promoted.map((e) => <div key={e.id} style={{ marginTop: 6 }}>⬆ {titleOf(e.id)}: стадия {e.to} — подсказок стало меньше</div>)}
           {summary.unlocked.map((e) => <div key={e.id} style={{ marginTop: 6 }}>🔓 Открыт новый навык: {titleOf(e.id)}</div>)}
           {summary.demoted.map((e) => <div key={e.id} style={{ marginTop: 6 }} className="muted">↩ {titleOf(e.id)}: вернул подсказки (стадия {e.to}) — завтра повторим</div>)}
         </div>
-        {summary.done / Math.max(1, summary.planned) >= 0.7
-          ? <p className="muted" style={{ marginTop: 10 }}>День засчитан в серию 🔥</p>
+        {full ? <p className="muted" style={{ marginTop: 10 }}>День засчитан в серию 🔥</p>
           : <p className="muted" style={{ marginTop: 10 }}>Чтобы день засчитался в серию, нужно пройти хотя бы 70% блоков — «Только минимум» тоже подходит.</p>}
-        <button className="big-btn primary" onClick={onBack}>Готово</button>
+        {notice && <p className="vocal-error">{notice}</p>}
+        {summary.done > 0 && (
+          <>
+            <button className="big-btn primary" onClick={() => continueMore(2, false)}>Продолжить ещё 5 минут</button>
+            <button className="big-btn" onClick={() => continueMore(2, true)}>Тренироваться без остановки</button>
+          </>
+        )}
+        <button className="big-btn" onClick={leave}>Готово</button>
       </div>
     );
   }
@@ -150,15 +259,14 @@ export default function Trainer({ onBack }) {
   // intro / run
   const block = plan && plan.blocks[idx];
   if (!block) return null;
-  const def = SKILL_BY_ID[block.skillId];
-  const stageText = (STAGE_TEXT[block.kind] || [])[Math.min(block.stage, (STAGE_TEXT[block.kind] || []).length) - 1] || '';
+  const stageText = block.modality === 'hear' ? HEAR_STAGE[block.stage - 1] : STAGE_NAME[block.stage - 1];
   const head = (
     <>
       <div className="progress-bar-track" style={{ margin: '0 0 8px' }}>
-        <div className="progress-bar-fill" style={{ width: `${Math.round((doneCount / plan.blocks.length) * 100)}%` }} />
+        <div className="progress-bar-fill" style={{ width: `${Math.min(100, Math.round((doneCount / (endless ? Math.max(plan.blocks.length, doneCount + 1) : plan.blocks.length)) * 100))}%` }} />
       </div>
       <div className="trainer-head">
-        <span className="muted">Блок {idx + 1} из {plan.blocks.length} · {ROLE_NAME[block.role]}</span>
+        <span className="muted">Блок {idx + 1}{endless ? '' : ` из ${plan.blocks.length}`} · {ROLE_NAME[block.role]}{endless ? ' · без остановки' : ''}</span>
         <button className="link-btn" onClick={endClick}>{endArm ? 'точно закончить? пройденное сохранится' : 'закончить'}</button>
       </div>
     </>
@@ -169,12 +277,11 @@ export default function Trainer({ onBack }) {
       <div className="screen">
         {head}
         <h2>{blockTitle(block)}</h2>
-        <p className="muted" style={{ marginTop: 4 }}>{TRACK_NAME[block.track]} · опора {block.stage}: {stageText}</p>
+        <p className="muted" style={{ marginTop: 4 }}>{TRACK_NAME[block.track]} · опора {block.stage}: {stageText}{block.control ? ' · без подсказок' : ''}</p>
+        {block.focus && <p className="muted" style={{ marginTop: 4 }}>Различаешь {block.focus.a} и {block.focus.b} — их ты путал чаще всего.</p>}
         {lastBlock && <p className="muted" style={{ marginTop: 4 }}>{lastBlock}</p>}
-        {block.kind === 'interval' && isIOS() && (
-          <p className="ios-sound-hint">🔇 Если звука нет — проверь переключатель звонка сбоку iPhone.</p>
-        )}
-        {block.kind === 'vocal' && <p className="muted" style={{ marginTop: 4 }}>В блоке два раунда, тест запускается кнопкой «🎤 Тест». Раунды идут в очки и статистику.</p>}
+        {block.modality === 'hear' && isIOS() && <p className="ios-sound-hint">🔇 Если звука нет — проверь переключатель звонка сбоку iPhone.</p>}
+        {block.modality === 'sing' && <p className="muted" style={{ marginTop: 4 }}>Нужны наушники и микрофон. Каждая попытка запускается кнопкой «🎤 Спеть».</p>}
         <button className="big-btn primary" style={{ marginTop: 16 }} onClick={() => { unlockAudioContext(); setPhase('run'); }}>Поехали</button>
         <button className="big-btn" onClick={skipBlock}>Другое</button>
       </div>
@@ -185,9 +292,41 @@ export default function Trainer({ onBack }) {
     <div className="screen">
       {head}
       <h3 style={{ margin: '0 0 8px' }}>{blockTitle(block)}</h3>
-      {block.kind === 'interval'
-        ? <IntervalBlock key={`${idx}:${block.skillId}`} block={block} states={states} onDone={blockDone} />
-        : <VocalBlock key={`${idx}:${block.skillId}`} block={block} onDone={blockDone} />}
+      {block.modality === 'hear'
+        ? <HearRunner key={`${idx}:${block.skillId}`} block={block} states={states} focus={block.focus} onDone={blockDone} />
+        : <SingRunner key={`${idx}:${block.skillId}`} block={block} states={states} range={range} onDone={blockDone} onSkip={skipBlock} onRangeUpdate={onRangeUpdate} />}
+    </div>
+  );
+}
+
+// Карта навыков: что открыто, на какой стадии, что ждёт и чего не хватает для открытия
+function SkillMap({ states, range, mic, onBack }) {
+  const groups = Object.keys(TRACK_NAME).map((t) => ({ t, items: SKILLS.filter((s) => s.track === t) }));
+  const open = groups.reduce((a, g) => a + g.items.filter((s) => states[s.id] && states[s.id].unlocked).length, 0);
+  return (
+    <div className="screen">
+      <button className="back-btn" onClick={onBack}>‹ Назад</button>
+      <h2>Карта навыков</h2>
+      <p className="muted" style={{ marginTop: 4 }}>Открыто {open} из {SKILLS.length}. Навык открывается, когда освоены все предыдущие (стадия 3 и точность от 70%).</p>
+      {groups.map((g) => (
+        <div key={g.t}>
+          <div className="section-title">{TRACK_NAME[g.t]} · {g.items.filter((s) => states[s.id] && states[s.id].unlocked).length}/{g.items.length}</div>
+          {g.items.map((s) => {
+            const sk = states[s.id];
+            const unlocked = sk && sk.unlocked;
+            const missing = unlocked ? null : s.requires.map((r) => SKILL_BY_ID[r]).find((d) => !isReady(states[d.id], d));
+            const noRange = unlocked && s.modalities.length === 1 && s.modalities[0] === 'sing' && !singFeasible(s, range);
+            return (
+              <div key={s.id} className="skill-row" style={{ opacity: unlocked ? 1 : 0.45 }}>
+                <span className="skill-title">{unlocked ? '' : '🔒 '}{s.title}</span>
+                <span className="muted skill-meta">
+                  {unlocked ? `ст.${sk.stage} · ${pct(sk.mastery)}${isReady(sk, s) ? ' ✓' : ''}${noRange ? ' · нужен диапазон шире' : ''}` : `нужно: ${missing ? missing.title : '—'}`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </div>
   );
 }
