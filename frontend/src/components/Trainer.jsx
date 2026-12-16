@@ -2,11 +2,11 @@ import { useState, useEffect, useRef } from 'react';
 import HearRunner from './HearRunner.jsx';
 import SingRunner from './SingRunner.jsx';
 import EntryTest from './EntryTest.jsx';
-import { api } from '../api.js';
+import { api, warmUp } from '../api.js';
 import { localDay } from '../streak.js';
 import { unlockAudioContext } from '../audio/synth.js';
 import {
-  ensureStates, peekStates, setStates, peekMeta, patchMeta, getNoMic, setNoMic, voiceRange, hasVoiceRange, updateVoiceRange, getMinutes, setMinutes,
+  ensureStates, setStates, peekMeta, patchMeta, getNoMic, setNoMic, voiceRange, hasVoiceRange, updateVoiceRange, getMinutes, setMinutes,
 } from '../trainer/store.js';
 import {
   CFG, buildPlan, buildControlPlan, nextBlocks, replaceBlock, applyBlock, refreshUnlocks, toApi, newState, isReady,
@@ -47,7 +47,7 @@ export default function Trainer({ onBack }) {
     setPhase('loading');
     ensureStates().then((s) => { setLocal(s); setRange(voiceRange()); setPhase('home'); }).catch(() => setPhase('error'));
   };
-  useEffect(() => { const c = peekStates(); if (c) { setLocal(c); setPhase('home'); } else load(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { warmUp(); load(); /* eslint-disable-next-line */ }, []); // копия свежее 15 минут берётся с устройства, старше — с сервера
 
   const mic = !noMic;
   const meta = peekMeta() || {};

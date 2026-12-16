@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import HearRunner from './HearRunner.jsx';
 import SingRunner from './SingRunner.jsx';
 import { unlockAudioContext } from '../audio/synth.js';
+import { warmUp } from '../api.js';
 import { ensureStates, peekStates, getNoMic, voiceRange, updateVoiceRange } from '../trainer/store.js';
 import { SKILLS, TRACK_NAME, hasHear, hasSing } from '../trainer/skills.js';
 import { singFeasible } from '../trainer/material.js';
@@ -22,7 +23,7 @@ export default function Practice({ onBack }) {
   const [range, setRange] = useState(voiceRange());
   const noMic = getNoMic();
 
-  useEffect(() => { if (!states) ensureStates().then((s) => { setStates(s); setRange(voiceRange()); }).catch(() => setError(true)); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { warmUp(); if (!states) ensureStates().then((s) => { setStates(s); setRange(voiceRange()); }).catch(() => setError(true)); /* eslint-disable-next-line */ }, []);
 
   if (error) return <div className="screen"><button className="back-btn" onClick={onBack}>‹ Назад</button><p className="vocal-error">Не удалось загрузить данные. Проверь соединение.</p></div>;
   if (!states) return <div className="screen"><button className="back-btn" onClick={onBack}>‹ Назад</button><p className="muted">Загрузка…</p></div>;

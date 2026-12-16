@@ -3,6 +3,7 @@ import json
 import hmac
 import hashlib
 import time
+import asyncio
 from datetime import date, timedelta
 from urllib.parse import parse_qsl
 from contextlib import asynccontextmanager
@@ -19,13 +20,14 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 INITDATA_MAX_AGE = 30 * 24 * 3600  # initData старше 30 дней не принимаем
 
-pool: Optional[asyncpg.Pool] = None
-
-
-async def init_db(p: asyncpg.Pool):
-    async with p.acquire() as conn:
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS interval_progress (
+# ---------- База данных: «спящий» режим ----------
+# Цель — чтобы без реальных запросов сервис НЕ трогал базу и не слал исходящий трафик:
+#  • Railway усыпляет сервис, только если 5–10 минут нет исходящих пакетов, а открытое соединение с базой — это они;
+#  • Neon усыпляет вычисления через 5 минут без запросов, а каждое новое подключение их будит.
+# Поэтому: пул создаётся лениво (при первом реальном запросе, не при старте контейнера), постоянных соединений нет
+# (min_size=0), простаивающее соединение закрывается через несколько секунд, а схема проверяется ОДНИМ запросом.
+DDL = [
+    """CREATE TABLE IF NOT EXISTS interval_progress (
                 user_id BIGINT NOT NULL,
                 interval_id TEXT NOT NULL,
                 bar INTEGER NOT NULL DEFAULT 0,
@@ -33,19 +35,15 @@ async def init_db(p: asyncpg.Pool):
                 correct_count INTEGER NOT NULL DEFAULT 0,
                 wrong_count INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, interval_id)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS interval_settings (
+            )""",
+    """CREATE TABLE IF NOT EXISTS interval_settings (
                 user_id BIGINT PRIMARY KEY,
                 enabled_intervals TEXT NOT NULL,
                 fixed_root INTEGER,
                 direction_mode TEXT NOT NULL DEFAULT 'both',
                 instrument TEXT NOT NULL DEFAULT 'piano'
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS vocal_attempts (
+            )""",
+    """CREATE TABLE IF NOT EXISTS vocal_attempts (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 level_id INTEGER NOT NULL,
@@ -55,10 +53,8 @@ async def init_db(p: asyncpg.Pool):
                 hit_rate DOUBLE PRECISION NOT NULL,
                 avg_abs_cents DOUBLE PRECISION,
                 notes TEXT NOT NULL DEFAULT '[]'
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS vocal_melodies (
+            )""",
+    """CREATE TABLE IF NOT EXISTS vocal_melodies (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 name TEXT NOT NULL,
@@ -68,14 +64,10 @@ async def init_db(p: asyncpg.Pool):
                 notes TEXT NOT NULL DEFAULT '[]',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-        await conn.execute("ALTER TABLE vocal_melodies ADD COLUMN IF NOT EXISTS note_count INTEGER NOT NULL DEFAULT 0")
-        await conn.execute("CREATE INDEX IF NOT EXISTS vocal_melodies_user_idx ON vocal_melodies (user_id)")
-        # Статистика по нотам хранится агрегатами (одна строка на ноту упражнения, а не на каждую попытку):
-        # размер таблицы не растёт, сколько бы раз ни проходили упражнение.
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS vocal_note_stats (
+            )""",
+    'ALTER TABLE vocal_melodies ADD COLUMN IF NOT EXISTS note_count INTEGER NOT NULL DEFAULT 0',
+    'CREATE INDEX IF NOT EXISTS vocal_melodies_user_idx ON vocal_melodies (user_id)',
+    """CREATE TABLE IF NOT EXISTS vocal_note_stats (
                 user_id BIGINT NOT NULL,
                 level_id INTEGER NOT NULL,
                 idx INTEGER NOT NULL,
@@ -86,26 +78,16 @@ async def init_db(p: asyncpg.Pool):
                 sum_abs DOUBLE PRECISION NOT NULL DEFAULT 0,
                 sum_score DOUBLE PRECISION NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, level_id, idx)
-            )
-        """)
-        await conn.execute("ALTER TABLE vocal_attempts ADD COLUMN IF NOT EXISTS accuracy DOUBLE PRECISION")
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS vocal_attempts_lvl_idx ON vocal_attempts (user_id, level_id, created_at DESC)"
-        )
-        # попытки больше не хранят разбор по нотам (он уходит в агрегаты) — чистим то, что накопилось раньше
-        await conn.execute("UPDATE vocal_attempts SET notes = '[]' WHERE notes <> '[]'")
-        # дни, в которые были занятия (для серии «N дней подряд» и медалей): одна короткая строка на день
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS activity_days (
+            )""",
+    'ALTER TABLE vocal_attempts ADD COLUMN IF NOT EXISTS accuracy DOUBLE PRECISION',
+    'CREATE INDEX IF NOT EXISTS vocal_attempts_lvl_idx ON vocal_attempts (user_id, level_id, created_at DESC)',
+    "UPDATE vocal_attempts SET notes = '[]' WHERE notes <> '[]'",
+    """CREATE TABLE IF NOT EXISTS activity_days (
                 user_id BIGINT NOT NULL,
                 day DATE NOT NULL,
                 PRIMARY KEY (user_id, day)
-            )
-        """)
-        # «Тренировка дня»: одна строка на пользователя × навык. Сырые попытки не храним —
-        # только агрегаты и короткое окно последних результатов (recent).
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS skill_state (
+            )""",
+    """CREATE TABLE IF NOT EXISTS skill_state (
                 user_id BIGINT NOT NULL,
                 skill_id TEXT NOT NULL,
                 stage SMALLINT NOT NULL DEFAULT 1,
@@ -121,10 +103,8 @@ async def init_db(p: asyncpg.Pool):
                 unlocked BOOLEAN NOT NULL DEFAULT FALSE,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (user_id, skill_id)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS session_log (
+            )""",
+    """CREATE TABLE IF NOT EXISTS session_log (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 day DATE NOT NULL,
@@ -134,48 +114,95 @@ async def init_db(p: asyncpg.Pool):
                 points INT NOT NULL DEFAULT 0,
                 source TEXT NOT NULL DEFAULT 'plan',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute("CREATE INDEX IF NOT EXISTS session_log_user_idx ON session_log (user_id, day)")
-        # настройки тренера пользователя: диапазон голоса и когда был последний контрольный срез
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS trainer_meta (
+            )""",
+    'CREATE INDEX IF NOT EXISTS session_log_user_idx ON session_log (user_id, day)',
+    """CREATE TABLE IF NOT EXISTS trainer_meta (
                 user_id BIGINT PRIMARY KEY,
                 voice_lo SMALLINT,
                 voice_hi SMALLINT,
                 last_control_sessions INT NOT NULL DEFAULT 0
-            )
-        """)
-        # контрольные срезы: точность БЕЗ подсказок по навыку в день среза
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS control_log (
+            )""",
+    """CREATE TABLE IF NOT EXISTS control_log (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 day DATE NOT NULL,
                 skill_id TEXT NOT NULL,
                 accuracy REAL NOT NULL
-            )
-        """)
-        await conn.execute("CREATE INDEX IF NOT EXISTS control_log_user_idx ON control_log (user_id, day)")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS vocal_progress (
+            )""",
+    'CREATE INDEX IF NOT EXISTS control_log_user_idx ON control_log (user_id, day)',
+    """CREATE TABLE IF NOT EXISTS vocal_progress (
                 user_id BIGINT NOT NULL,
                 level_id INTEGER NOT NULL,
                 best_score INTEGER NOT NULL DEFAULT 0,
                 best_stars INTEGER NOT NULL DEFAULT 0,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, level_id)
-            )
-        """)
+            )"""
+]
+SCHEMA_ID = hashlib.sha1("\n".join(DDL).encode()).hexdigest()[:16]  # меняется сам при любой правке схемы
 
+
+async def init_db(p: asyncpg.Pool):
+    async with p.acquire() as conn:
+        await conn.execute("CREATE TABLE IF NOT EXISTS schema_version (id INT PRIMARY KEY, hash TEXT NOT NULL)")
+        if await conn.fetchval("SELECT hash FROM schema_version WHERE id = 1") == SCHEMA_ID:
+            return  # схема уже актуальна — больше ни одного запроса
+        async with conn.transaction():
+            await conn.execute(";\n".join(DDL))  # вся схема одним запросом (идемпотентно)
+            await conn.execute(
+                "INSERT INTO schema_version (id, hash) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET hash = EXCLUDED.hash", SCHEMA_ID)
+
+
+class _Acquire:
+    def __init__(self, owner):
+        self.owner, self.ctx = owner, None
+
+    async def __aenter__(self):
+        p = await self.owner._ensure()
+        self.ctx = p.acquire()
+        return await self.ctx.__aenter__()
+
+    async def __aexit__(self, *exc):
+        return await self.ctx.__aexit__(*exc)
+
+
+class LazyPool:
+    """Пул asyncpg, который ничего не делает, пока не нужен, и не держит соединений в простое."""
+
+    def __init__(self):
+        self._pool: Optional[asyncpg.Pool] = None
+        self._ready = False
+        self._lock = asyncio.Lock()
+
+    async def _ensure(self) -> asyncpg.Pool:
+        if self._ready:
+            return self._pool
+        async with self._lock:
+            if self._pool is None:
+                self._pool = await asyncpg.create_pool(
+                    DATABASE_URL, min_size=0, max_size=3,
+                    max_inactive_connection_lifetime=IDLE_CLOSE_SEC, timeout=20, command_timeout=20)
+            if not self._ready:
+                await init_db(self._pool)
+                self._ready = True
+        return self._pool
+
+    def acquire(self):
+        return _Acquire(self)
+
+    async def close(self):
+        if self._pool is not None:
+            await self._pool.close()
+            self._pool, self._ready = None, False
+
+
+IDLE_CLOSE_SEC = 5  # простаивающее соединение с базой закрывается через 5 секунд
+pool = LazyPool()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global pool
-    pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
-    await init_db(pool)
-    yield
+    yield  # при старте контейнера к базе НЕ обращаемся
     await pool.close()
 
 

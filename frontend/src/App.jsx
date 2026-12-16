@@ -5,7 +5,7 @@ import Achievements from './components/Achievements.jsx';
 import Trainer from './components/Trainer.jsx';
 import { ensureStates, peekStates } from './trainer/store.js';
 import { buildPlan } from './trainer/engine.js';
-import { localDay, daysWord } from './streak.js';
+import { localDay, daysWord, readStreakCache, writeStreakCache } from './streak.js';
 import { api } from './api.js';
 import './index.css';
 
@@ -16,10 +16,14 @@ export default function App() {
   const streakDayRef = useRef('');
   const [trainerStates, setTrainerStates] = useState(peekStates()); // для строки превью под кнопкой «Тренировка дня»
 
-  const loadStreak = () => {
+  // Серию берём из копии на устройстве, если она свежая (3 часа, тот же день); в базу идём, только когда копия устарела
+  // или серия реально изменилась (activity-changed) — так просто открытие приложения не будит базу.
+  const loadStreak = (force = false) => {
     const today = localDay();
     streakDayRef.current = today;
-    api.getActivity(today).then(setStreak).catch(() => {});
+    const cached = force ? null : readStreakCache();
+    if (cached) { setStreak(cached); return; }
+    api.getActivity(today).then((d) => { writeStreakCache(d); setStreak(d); }).catch(() => {});
   };
 
   useEffect(() => {
@@ -31,9 +35,10 @@ export default function App() {
     }
 
     loadStreak();
-    ensureStates().then(setTrainerStates).catch(() => {});
-    window.addEventListener('activity-changed', loadStreak);
-    return () => window.removeEventListener('activity-changed', loadStreak);
+    ensureStates({ maxAgeMs: 6 * 3600 * 1000 }).then(setTrainerStates).catch(() => {});
+    const onChanged = () => loadStreak(true);
+    window.addEventListener('activity-changed', onChanged);
+    return () => window.removeEventListener('activity-changed', onChanged);
   }, []);
 
   // если приложение открыто давно и наступил новый день — при возврате на главную обновим серию

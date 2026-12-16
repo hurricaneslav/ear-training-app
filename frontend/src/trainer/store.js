@@ -1,6 +1,6 @@
 // Кэш состояния тренера на время жизни приложения: главный экран (превью плана) и экран тренировки
 // читают одни и те же данные, чтобы не ходить на сервер дважды.
-import { api } from '../api.js';
+import { api, getUserId } from '../api.js';
 import { initialStates, refreshUnlocks, seedStates, fromApi, toApi } from './engine.js';
 import { loadRange, saveRange, clampRange } from './range.js';
 import { localDay } from '../streak.js';
@@ -8,9 +8,21 @@ import { localDay } from '../streak.js';
 let cache = null;      // { skillId: state }
 let meta = null;       // { voice, sessions, last_control_sessions, control[] }
 let inflight = null;
+let cacheT = 0;        // когда состояние в памяти последний раз сверялось с сервером (или менялось нами)
+
+// Копия на устройстве: повторное открытие приложения в течение нескольких минут не ходит в базу
+const CK = 'trainer_cache_v1';
+const persist = () => { try { localStorage.setItem(CK, JSON.stringify({ uid: getUserId(), t: cacheT || Date.now(), meta, states: cache })); } catch (e) { /* не страшно */ } };
+const readLocal = (maxAgeMs) => {
+  try {
+    const c = JSON.parse(localStorage.getItem(CK));
+    if (c && c.uid === getUserId() && c.states && Date.now() - c.t <= maxAgeMs) return c;
+  } catch (e) { /* нет кэша */ }
+  return null;
+};
 
 export const peekStates = () => cache;
-export const setStates = (states) => { cache = states; };
+export const setStates = (states) => { cache = states; cacheT = Date.now(); persist(); }; // мы сами — источник изменений, копия свежая
 export const peekMeta = () => meta;
 
 const NOMIC = 'trainer_nomic';
@@ -27,15 +39,21 @@ export const hasVoiceRange = () => !!(meta && meta.voice);
 export function updateVoiceRange(r) {
   const v = saveRange(r);
   meta = { ...(meta || {}), voice: v };
+  persist();
   api.setTrainerMeta({ voice_lo: v.lo, voice_hi: v.hi }).catch(() => {});
   return v;
 }
-export function patchMeta(p) { meta = { ...(meta || {}), ...p }; }
+export function patchMeta(p) { meta = { ...(meta || {}), ...p }; persist(); }
 
 // Загружает состояние; если у пользователя ещё ничего нет — заполняет из накопленного прогресса
 // (интервалы и вокальные уровни), чтобы прогресс не терялся.
-export function ensureStates(force = false) {
-  if (cache && !force) return Promise.resolve(cache);
+// opts.maxAgeMs — насколько «старой» может быть копия (по умолчанию 15 минут); opts.force — всегда спросить сервер.
+export function ensureStates({ maxAgeMs = 15 * 60 * 1000, force = false } = {}) {
+  if (!force && cache && Date.now() - cacheT <= maxAgeMs) return Promise.resolve(cache);
+  if (!force) {
+    const c = readLocal(maxAgeMs);
+    if (c) { cache = c.states; meta = c.meta || null; cacheT = c.t; return Promise.resolve(cache); }
+  }
   if (inflight) return inflight;
   inflight = (async () => {
     const res = await api.getTrainerState();
@@ -56,6 +74,8 @@ export function ensureStates(force = false) {
       states = refreshUnlocks({ ...initialStates(), ...loaded }).states;
     }
     cache = states;
+    cacheT = Date.now();
+    persist();
     return states;
   })().finally(() => { inflight = null; });
   return inflight;
