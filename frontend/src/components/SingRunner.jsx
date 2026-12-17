@@ -7,7 +7,7 @@ import { loadCfg, volToGain } from '../vocal/settings.js';
 import { SKILL_BY_ID } from '../trainer/skills.js';
 import { singExercise } from '../trainer/material.js';
 import { planAttempt, STAGE_NAME } from '../trainer/singPlan.js';
-import { evalNotes, evalHold, evalAttack, evalDynamics, evalSiren, evalRange } from '../trainer/evaluate.js';
+import { evalNotes, evalHold, evalAttack, evalDynamics, evalSiren, evalRange, OnsetTracker, alignShift, shiftNotes, voicedSeconds } from '../trainer/evaluate.js';
 import { noteName } from '../trainer/theory.js';
 import { markActivity } from '../streak.js';
 
@@ -39,13 +39,18 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
   const prevTonicRef = useRef(null);
   const exRef = useRef(null);
   const calibratedRef = useRef(false);
+  const busyRef = useRef(false);          // попытка уже запущена: второй тап не должен запускать вторую запись
+  const noVoiceRowRef = useRef(0);
+  const meterRef = useRef({ level: 0, hearing: false });
+  const [meter, setMeter] = useState({ level: 0, hearing: false });
+  const [starting, setStarting] = useState(false);
   if (!micRef.current) micRef.current = new MicTracker();
 
   const newExercise = (i = 0) => {
     const e = singExercise(def, stage, { range, states, rng: Math.random, fixedTonic: stage >= 5 ? fixedTonicRef.current : null, avoid: prevTonicRef.current != null ? [prevTonicRef.current] : [] });
     if (e && stage >= 5 && fixedTonicRef.current == null) fixedTonicRef.current = e.tonic;
     exRef.current = e; setEx(e); setGen(true);
-    planRef.current = e ? planAttempt(e, stage, { firstAttempt: i === 0, tonicChanged: prevTonicRef.current != null && prevTonicRef.current !== e.tonic }) : null;
+    planRef.current = e ? planAttempt(e, stage, { firstAttempt: i === 0, calibrate: !calibratedRef.current, tonicChanged: prevTonicRef.current != null && prevTonicRef.current !== e.tonic }) : null;
     runRef.current = { frames: [], final: false, results: null };
     setRes(null);
     return e;
@@ -121,15 +126,22 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
 
   // ---------- попытка ----------
   const begin = async () => {
+    if (busyRef.current) return; // защита от двойного нажатия
     const e = exRef.current, plan = planRef.current;
     if (!e || !plan) return;
+    busyRef.current = true; setStarting(true);
     unlockAudioContext(); stopAllSounds(); setError('');
     const mic = micRef.current;
     const cfg = loadCfg();
     let ctx;
     try { ctx = await mic.open({ agc: cfg.agc, sens: cfg.sens }); } catch (err) {
+      busyRef.current = false; setStarting(false);
       setError('Нет доступа к микрофону. Разреши его в настройках (значок замка у адреса) и нажми «Спеть» снова.');
       return;
+    }
+    if (!mic.isLive()) { // поток оборвался (уведомление, звонок, переключение наушников) — открываем заново
+      mic.closeStream();
+      try { ctx = await mic.open({ agc: cfg.agc, sens: cfg.sens }); } catch (err) { busyRef.current = false; setStarting(false); setError('Микрофон отключился. Проверь доступ и нажми «Спеть» снова.'); return; }
     }
     setMasterVolume(volToGain(cfg.volume));
     const t0 = ctx.currentTime + 0.15;
@@ -139,38 +151,61 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
         for (let k = 0; k * 2.8 < s.dur; k++) bass(midiToFreq(s.midis[0]), t0 + s.start + k * 2.8, Math.min(3.2, s.dur - k * 2.8 + 0.3)); // бурдон — повторяемый бас
       } else s.midis.forEach((m) => play(midiToFreq(m), t0 + s.start, s.dur));
     });
+    plan.clicks.forEach((c) => play(midiToFreq(96), t0 + c, 0.05)); // счёт «раз-два» перед пением
     if (!calibratedRef.current) mic.beginCalibration();
     const run = { frames: [], final: false, results: null };
     runRef.current = run;
+    const onset = plan.align ? new OnsetTracker(plan.searchFrom) : null;
+    let lastMeter = 0;
+    setStarting(false);
     setPhase(plan.previewWin ? 'listen' : 'sing');
     const loop = () => {
       const T = ctx.currentTime - t0;
-      const calibrating = !calibratedRef.current && T < 0.5;
+      const calibrating = !calibratedRef.current && T < 0.6;
       const r = mic.read(calibrating);
       if (!calibrating && !calibratedRef.current) { mic.endCalibration(); calibratedRef.current = true; }
       if (T >= 0) run.frames.push({ t: T, midi: r.midi, rms: r.rms });
+      if (onset) onset.push(T, r.midi);
+      meterRef.current = { level: Math.min(1, r.rms / Math.max(1e-6, r.gate * 4)), hearing: r.midi != null };
+      if (T - lastMeter > 0.1) { lastMeter = T; setMeter(meterRef.current); }
       if (plan.previewWin) setPhase((p) => (p === 'result' ? p : T >= plan.singStart - 0.3 ? 'sing' : 'listen'));
       draw(T);
-      if (T >= plan.end) { finish(e, plan, run); return; }
+      // вступил раньше — заканчиваем раньше: запись идёт, пока не допоёшь (с запасом), но не дольше общего лимита
+      const endT = onset && onset.onset != null ? Math.min(plan.end, onset.onset + (plan.singEnd - plan.singStart) + 0.9) : plan.end;
+      if (T >= endT) { finish(e, plan, run, onset ? onset.onset : null); return; }
       rafRef.current = requestAnimationFrame(loop);
     };
     rafRef.current = requestAnimationFrame(loop);
   };
 
-  const finish = (e, plan, run) => {
+  const finish = (e, plan, run, onsetT) => {
     stopAllSounds();
+    busyRef.current = false;
+    setMeter({ level: 0, hearing: false });
     const sc = e.scoring;
-    const win = { start: plan.singStart, dur: plan.singEnd - plan.singStart };
+    // Голоса почти не было (микрофон не услышал / не успел) — это НЕ промах: в прогресс не пишем, предлагаем повторить
+    const heard = voicedSeconds(run.frames, plan.align ? plan.searchFrom : plan.singStart - 0.3, plan.end);
+    if (heard < 0.35 && sc.kind !== 'range') {
+      noVoiceRowRef.current += 1;
+      run.final = true; run.results = null;
+      setRes({ noVoice: true, r: 0, row: noVoiceRowRef.current }); setPhase('result'); draw(0);
+      return;
+    }
+    noVoiceRowRef.current = 0;
+    const shift = plan.align ? alignShift(onsetT, plan.singStart) : 0;
+    const win = { start: plan.singStart + shift, dur: plan.singEnd - plan.singStart };
+    const notes = shift ? shiftNotes(plan.notes, shift) : plan.notes;
+    plan.notes = notes; // на экране после попытки показываем ноты там, где ты их пел
     const target = e.tonic + (e.events[0] ? e.events[0].semi : 0);
     let out;
     if (sc.kind === 'hold') out = evalHold(run.frames, win, target, sc.tol);
     else if (sc.kind === 'attack') out = evalAttack(run.frames, win, target, sc.tol);
     else if (sc.kind === 'dynamics') out = evalDynamics(run.frames, win, target, sc.tol);
     else if (sc.kind === 'siren') out = evalSiren(run.frames, win, plan.path.map((p) => ({ t: p.t, midi: p.midi })), sc.tol);
-    else if (sc.kind === 'range') { out = evalRange(run.frames, win, sc.side, sc.edge); if (out.extend != null && onRangeUpdate) onRangeUpdate(sc.side, out.extend); }
+    else if (sc.kind === 'range') { out = evalRange(run.frames, { start: plan.singStart, dur: plan.singEnd - plan.singStart + 1 }, sc.side, sc.edge); if (out.extend != null && onRangeUpdate) onRangeUpdate(sc.side, out.extend); }
     else {
-      const ev = evalNotes(run.frames, plan.notes, plan.tol, e.exact ? 'exact' : 'any');
-      out = { r: ev.r, results: ev.results, scoredIdx: plan.notes.map((n, i) => (n.scored ? i : -1)).filter((i) => i >= 0), hits: ev.results.filter((x) => x.status === 'hit').length, count: ev.results.length };
+      const ev = evalNotes(run.frames, notes, plan.tol, e.exact ? 'exact' : 'any');
+      out = { r: ev.r, results: ev.results, scoredIdx: notes.map((n, i) => (n.scored ? i : -1)).filter((i) => i >= 0), hits: ev.results.filter((x) => x.status === 'hit').length, count: ev.results.length };
     }
     run.final = true; run.results = out;
     resultsRef.current.push(out.r);
@@ -178,6 +213,9 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
     markActivity();
     setRes(out); setPhase('result'); draw(0);
   };
+
+  // «Голос не услышан»: та же попытка заново (новое упражнение того же навыка), без записи в прогресс
+  const retry = () => { newExercise(idx); setPhase('ready'); };
 
   const next = () => {
     if (idx + 1 >= total) {
@@ -202,6 +240,7 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
   const plan = planRef.current;
   const feedback = () => {
     if (!res) return null;
+    if (res.noVoice) return 'Не услышал твой голос — эта попытка не засчитана.';
     const pct = Math.round(res.r * 100);
     const k = ex.scoring.kind;
     if (res.why) return `${res.why}. Попробуй ещё раз громче и ближе к микрофону.`;
@@ -221,15 +260,32 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
       {ex && plan && plan.show.sub && ex.sub && <p className="muted" style={{ margin: '0 0 8px' }}>{ex.sub}</p>}
       <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>Опора {stage}: {STAGE_NAME[stage - 1]}</p>
       <canvas ref={cvRef} className="sing-canvas" />
+      {(phase === 'listen' || phase === 'sing') && (
+        <div className="mic-meter" title="Уровень микрофона: если полоска не двигается, когда ты поёшь, микрофон тебя не слышит">
+          <span>🎤</span>
+          <div className="mic-meter-bar"><div className={`mic-meter-fill ${meter.hearing ? 'hearing' : ''}`} style={{ width: `${Math.round(meter.level * 100)}%` }} /></div>
+          <span className="muted" style={{ fontSize: 12 }}>{meter.hearing ? 'слышу' : '…'}</span>
+        </div>
+      )}
       {error && <p className="vocal-error">{error}</p>}
       <div style={{ marginTop: 10 }}>
-        {phase === 'ready' && <button className="big-btn primary" onClick={begin}>🎤 Спеть</button>}
+        {phase === 'ready' && <button className="big-btn primary" onClick={begin} disabled={starting}>{starting ? '🎤 Включаю микрофон…' : '🎤 Спеть'}</button>}
         {phase === 'listen' && <p className="muted">Слушай…</p>}
         {phase === 'sing' && <p style={{ color: '#fff' }}>Пой!</p>}
         {phase === 'result' && (
           <div className="card">
             <div style={{ fontSize: 18, marginBottom: 6 }}>{feedback()}</div>
-            <button className="big-btn primary" style={{ marginBottom: 0 }} onClick={next}>{idx + 1 >= total ? 'Завершить блок ›' : 'Дальше ›'}</button>
+            {res.noVoice
+              ? (
+                <>
+                  <p className="muted" style={{ margin: '0 0 8px' }}>
+                    Проверь: микрофон не закрыт рукой, наушники подключены, Telegram разрешён микрофон; пой чуть громче и ближе.
+                    {res.row >= 2 ? ' Если так несколько раз подряд — выйди из упражнения и зайди снова.' : ''}
+                  </p>
+                  <button className="big-btn primary" style={{ marginBottom: 0 }} onClick={retry}>Ещё раз</button>
+                </>
+              )
+              : <button className="big-btn primary" style={{ marginBottom: 0 }} onClick={next}>{idx + 1 >= total ? 'Завершить блок ›' : 'Дальше ›'}</button>}
           </div>
         )}
       </div>

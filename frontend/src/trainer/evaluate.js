@@ -81,3 +81,43 @@ export function evalRange(frames, { start, dur }, side, edge) {
   const r = gain >= 1 ? 1 : gain >= 0 ? 0.8 : gain >= -2 ? 0.5 : 0.2;
   return { r, reached: best, extend: gain >= 1 ? (side === 'hi' ? Math.floor(best) : Math.ceil(best)) : null };
 }
+
+// ---------- вступление певца: выравнивание по тому, когда ТЫ начал петь ----------
+// Эхо и пение без внешнего ритма: засчитываем не «в секунду X», а «от того момента, когда ты вступил».
+// Вступление = первый устойчивый голосовой отрезок (≥0.15 с, высота не скачет) после того, как приложение замолчало.
+export class OnsetTracker {
+  constructor(from, { minDur = 0.15, maxGap = 0.12, maxJump = 1.5 } = {}) {
+    Object.assign(this, { from, minDur, maxGap, maxJump, runStart: null, lastT: null, lastMidi: null, onset: null });
+  }
+
+  push(t, midi) {
+    if (this.onset != null || t < this.from) return this.onset;
+    if (midi == null) {
+      if (this.lastT != null && t - this.lastT > this.maxGap) this.runStart = null;
+      return null;
+    }
+    const continues = this.runStart != null && t - this.lastT <= this.maxGap && Math.abs(midi - this.lastMidi) <= this.maxJump;
+    if (!continues) this.runStart = t;
+    this.lastT = t; this.lastMidi = midi;
+    if (t - this.runStart >= this.minDur) this.onset = this.runStart;
+    return this.onset;
+  }
+}
+export function findOnset(frames, from, opts) {
+  const o = new OnsetTracker(from, opts);
+  for (const f of frames) o.push(f.t, f.midi);
+  return o.onset;
+}
+// Сдвиг нот: onset − номинальный старт, но не больше чем на maxEarly раньше / maxLate позже
+export const alignShift = (onset, nominalStart, { maxEarly = 1.5, maxLate = 2.2 } = {}) => (
+  onset == null ? 0 : Math.max(-maxEarly, Math.min(maxLate, onset - nominalStart)));
+export const shiftNotes = (notes, d) => notes.map((n) => ({ ...n, start: n.start + d, end: n.end + d }));
+// Сколько секунд в окне звучал распознанный голос (если почти нет — микрофон не услышал, это не «промах»)
+export function voicedSeconds(frames, from, to) {
+  let sum = 0;
+  for (let i = 0; i < frames.length - 1; i++) {
+    const f = frames[i];
+    if (f.midi != null && f.t >= from && f.t <= to) sum += Math.min(0.1, frames[i + 1].t - f.t);
+  }
+  return sum;
+}

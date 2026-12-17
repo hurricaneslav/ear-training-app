@@ -84,4 +84,30 @@ test('сирена: траектория в секундах, диапазон �
   assert.ok(p.path[1].t > p.path[0].t && p.path[1].midi > p.path[0].midi);
 });
 
+test('счёт «раз-два» и запас на вступление: со 2-й стадии есть щелчки перед пением и выравнивание по твоему вступлению', () => {
+  const ex2 = get('A:interval:M3:up', 2), p2 = planAttempt(ex2, 2);
+  assert.equal(p2.clicks.length, 2);
+  assert.ok(p2.clicks[0] < p2.clicks[1] && p2.clicks[1] < p2.singStart && p2.clicks[0] > p2.listenEnd, 'щелчки в тишине между звучанием и пением');
+  assert.ok(p2.align && p2.end > p2.singEnd + 2, 'запас на позднее вступление');
+  assert.ok(p2.searchFrom > p2.listenEnd);
+  const p1 = planAttempt(get('A:interval:M3:up', 1), 1);
+  assert.equal(p1.clicks.length, 0); assert.equal(p1.align, false);   // «подпеваю» — привязка к звуку, без выравнивания
+  for (const st of [2, 3, 4, 5]) assert.ok(planAttempt(get('B:degree:5:major', st), st).align);
+});
+
+test('калибровка шума: на первой попытке до звука есть тишина ≥0.6 с', () => {
+  const ex = get('B:degree:5:major', 3);
+  const p = planAttempt(ex, 3, { calibrate: true });
+  assert.ok(Math.min(...p.sounds.map((s) => s.start)) >= 0.7, 'первый звук раньше конца калибровки');
+  const q = planAttempt(ex, 3, { calibrate: false });
+  assert.ok(Math.min(...q.sounds.map((s) => s.start)) < 0.7);
+});
+
+test('эхо: после фразы нет повторного напоминания тоники (оно могло ловиться микрофоном как «голос»)', () => {
+  const ex = get('D:echo:len4:major', 2), p = planAttempt(ex, 2);
+  const cues = p.sounds.filter((s) => s.voice === 'cue');
+  assert.equal(cues.length, 1);
+  assert.ok(cues[0].start + cues[0].dur <= p.previewWin.start);
+});
+
 console.log(`\n${n} тестов прошло`);

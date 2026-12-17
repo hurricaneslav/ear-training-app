@@ -32,7 +32,7 @@ export class MicTracker {
   async open({ agc = true, sens = 'high' } = {}) {
     this.sens = sens;
     const key = agc ? 'agc' : 'raw';
-    if (!this.stream || this.streamKey !== key) {
+    if (!this.stream || this.streamKey !== key || !this.isLive()) {
       this.closeStream();
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: agc },
@@ -47,6 +47,12 @@ export class MicTracker {
     this.src.connect(this.analyser); // в динамики/наушники НЕ подключаем
     this.ctx = ctx;
     return ctx;
+  }
+
+  // Поток жив, если хотя бы одна дорожка работает (на iOS она может тихо оборваться из-за звонка/уведомления/смены наушников)
+  isLive() {
+    const tr = this.stream ? this.stream.getAudioTracks() : [];
+    return tr.length > 0 && tr.some((t) => t.readyState === 'live');
   }
 
   beginCalibration() { this.calib = []; }

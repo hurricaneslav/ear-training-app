@@ -2,6 +2,7 @@ import { MEDALS, daysWord } from '../streak.js';
 
 export default function Achievements({ streak, onBack }) {
   const s = streak || { current: 0, best: 0, total: 0, today_done: false };
+  const loadingStreak = !streak;
   const next = MEDALS.find((m) => s.best < m.days);
   // прогресс к следующей медали показываем по текущей серии (лучшая уже учтена в полученных)
   const toNext = next ? Math.min(1, s.current / next.days) : 1;
@@ -10,6 +11,7 @@ export default function Achievements({ streak, onBack }) {
     <div className="screen">
       <button className="back-btn" onClick={onBack}>‹ Назад</button>
       <h2>Достижения</h2>
+      {loadingStreak && <p className="muted pulse loading-line">⏳ Загружаю серию…</p>}
       <p className="muted" style={{ marginTop: 4 }}>
         Текущая серия: <b style={{ color: '#fff' }}>{s.current} {daysWord(s.current)}</b> · лучшая: {s.best} {daysWord(s.best)} · всего дней с занятиями: {s.total}
       </p>

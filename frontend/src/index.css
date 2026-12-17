@@ -361,3 +361,13 @@ button {
 .skill-pick { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; background: #000; border: 1px solid #1a1a1a; color: #fff; padding: 10px 12px; margin-top: 4px; font-size: 14px; }
 .skill-pick.sel { border-color: #fff; }
 .skill-pick:disabled { opacity: 0.35; }
+
+/* ---- индикаторы загрузки ---- */
+@keyframes pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+.pulse { animation: pulse 1.2s ease-in-out infinite; }
+.streak-banner.loading { color: #aaa; font-size: 14px; }
+.loading-line { margin: 4px 0 10px; font-size: 13px; }
+.mic-meter { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.mic-meter-bar { flex: 1; height: 8px; background: #151515; border: 1px solid #262626; }
+.mic-meter-fill { height: 100%; background: #555; transition: width 0.08s linear; }
+.mic-meter-fill.hearing { background: #22c55e; }

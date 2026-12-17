@@ -863,6 +863,20 @@ async def trainer_control(user_id: int, p: ControlPayload):
     return {"ok": True}
 
 
+@app.get("/api/{user_id}/bootstrap")
+async def bootstrap(user_id: int, today: str):
+    """Всё, что нужно приложению при открытии, ОДНИМ запросом: серия, состояние тренера, старый прогресс интервалов
+    (для миграции), прогресс вокала и список своих мелодий. Один запрос = одно пробуждение базы и одно соединение
+    (вызовы идут по очереди и переиспользуют соединение из пула)."""
+    return {
+        "activity": await get_activity(user_id, today),
+        "trainer": await trainer_state(user_id),
+        "intervals": await get_progress(user_id),
+        "vocal": await get_vocal_progress(user_id),
+        "melodies": await list_melodies(user_id),
+    }
+
+
 @app.get("/")
 async def health():
     return {"status": "ok"}

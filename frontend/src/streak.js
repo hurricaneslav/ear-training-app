@@ -1,6 +1,6 @@
 // Серия занятий «N дней подряд». День считается по местному времени устройства.
 // Отметка уходит на сервер максимум один раз в сутки с устройства — это один крошечный запрос.
-import { api, getUserId } from './api.js';
+import { api } from './api.js';
 
 const KEY = 'activity_last_day';
 const pad = (n) => String(n).padStart(2, '0');
@@ -35,18 +35,3 @@ export const MEDALS = [
   { days: 180, title: 'Полгода', icon: '🏅' },
   { days: 365, title: 'Год', icon: '🏆' },
 ];
-
-// Кэш серии на устройстве: открытие приложения не должно каждый раз будить базу (Neon тратит квоту на каждое пробуждение).
-// Свежий кэш (того же дня, не старше maxAgeMs) показываем сразу, в сеть идём только когда он устарел
-// или когда серия реально изменилась (событие activity-changed).
-const SKEY = 'streak_cache_v1';
-export function readStreakCache(maxAgeMs = 3 * 3600 * 1000) {
-  try {
-    const c = JSON.parse(localStorage.getItem(SKEY));
-    if (c && c.uid === getUserId() && c.day === localDay() && Date.now() - c.t <= maxAgeMs) return c.data;
-  } catch (e) { /* нет кэша */ }
-  return null;
-}
-export function writeStreakCache(data) {
-  try { localStorage.setItem(SKEY, JSON.stringify({ uid: getUserId(), day: localDay(), t: Date.now(), data })); } catch (e) { /* не страшно */ }
-}

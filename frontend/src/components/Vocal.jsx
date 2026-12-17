@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import VocalSession from './VocalSession.jsx';
 import VocalFree from './VocalFree.jsx';
 import VocalSettings, { TONIC_MIN, TONIC_MAX } from './VocalSettings.jsx';
@@ -9,12 +9,19 @@ import { melodyToLevel } from '../vocal/melody.js';
 import { loadCfg, saveCfg } from '../vocal/settings.js';
 import { setMasterVolume } from '../audio/synth.js';
 import { api } from '../api.js';
+import { subscribe, getData, patchData, loadData, isLoading } from '../data.js';
 
 export default function Vocal({ onBack }) {
   // view: null (список) | 'free' | { type: 'choose', level, locked } | { type: 'level', level, practice } | { type: 'editor', melody }
   const [view, setView] = useState(null);
-  const [melodies, setMelodies] = useState([]); // только описания (без нот) — список дешёвый
-  const [progress, setProgress] = useState({ levels: {}, total_points: 0 });
+  // Прогресс и список мелодий — из общего кэша (загружается один раз при открытии приложения), экран открывается сразу
+  const data = useSyncExternalStore(subscribe, getData);
+  const syncing = useSyncExternalStore(subscribe, isLoading);
+  const ready = !!data;
+  const melodies = (data && data.melodies) || []; // только описания (без нот) — список дешёвый
+  const progress = (data && data.vocal) || { levels: {}, total_points: 0 };
+  const setProgress = (p) => patchData((d) => ({ ...d, vocal: typeof p === 'function' ? p(d.vocal || { levels: {}, total_points: 0 }) : p }));
+  const setMelodies = (m) => patchData((d) => ({ ...d, melodies: m }));
   const [cfg, setCfg] = useState(loadCfg);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -32,11 +39,8 @@ export default function Vocal({ onBack }) {
   // громкость вокала не должна «протекать» в другие упражнения
   useEffect(() => () => setMasterVolume(1), []);
 
-  // При входе — два лёгких запроса: прогресс и список мелодий. Дальше экран живёт без повторных запросов.
-  useEffect(() => {
-    api.getVocalProgress().then(setProgress).catch(() => {});
-    api.getMelodies().then(setMelodies).catch(() => {});
-  }, []);
+  // Если копия устарела (или её ещё нет) — один запрос за всем сразу; свежая копия — без сети
+  useEffect(() => { loadData().catch(() => {}); }, []);
   const reloadMelodies = () => api.getMelodies().then(setMelodies).catch(() => {});
 
   // Результат раунда обновляет счёт локально — повторно спрашивать сервер не нужно
@@ -183,7 +187,9 @@ export default function Vocal({ onBack }) {
       <button className="back-btn" onClick={onBack}>‹ Назад</button>
       <h2>Вокал — интонирование</h2>
       <p className="muted" style={{ marginTop: 4 }}>
-        Всего очков: <b style={{ color: '#fff' }}>{progress.total_points}</b> · пройдено уровней: {passedCount}/{ORDERED_LEVELS.length} · своих мелодий: {melodies.length}
+        {ready
+          ? <>Всего очков: <b style={{ color: '#fff' }}>{progress.total_points}</b> · пройдено уровней: {passedCount}/{ORDERED_LEVELS.length} · своих мелодий: {melodies.length}{syncing ? <span className="pulse"> · обновляю…</span> : null}</>
+          : <span className="pulse">⏳ Загружаю прогресс и список мелодий…</span>}
       </p>
 
       <button className="card-btn" style={{ marginTop: 14 }} onClick={() => setView('free')}>
@@ -204,13 +210,13 @@ export default function Vocal({ onBack }) {
         const open = unlocked(i);
         const p = progress.levels[l.id];
         return (
-          <button key={l.id} className="card-btn" style={{ opacity: open ? 1 : 0.55 }} onClick={() => setView({ type: 'choose', level: l, locked: !open })}>
+          <button key={l.id} className="card-btn" disabled={!ready} style={{ opacity: !ready ? 0.5 : open ? 1 : 0.55 }} onClick={() => setView({ type: 'choose', level: l, locked: !open })}>
             <span>
               {levelNumber(l)}. {l.name}
               <span className="muted" style={{ display: 'block', marginTop: 3 }}>{l.desc}</span>
             </span>
             <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-              {open ? (
+              {!ready ? <span className="muted pulse">…</span> : open ? (
                 <>
                   <span>{'★'.repeat(stars(l.id))}{'☆'.repeat(3 - stars(l.id))}</span>
                   <span className="muted" style={{ display: 'block', marginTop: 3 }}>{p ? `рекорд ${p.best_score}` : 'не пройден'}</span>

@@ -57,6 +57,7 @@ export const api = {
   postActivity: (day) =>
     req(`/api/${getUserId()}/activity`, { method: 'POST', body: JSON.stringify({ day }) }),
   getActivity: (today) => req(`/api/${getUserId()}/activity?today=${today}`),
+  getBootstrap: (today) => req(`/api/${getUserId()}/bootstrap?today=${today}`),
   getTrainerState: () => req(`/api/${getUserId()}/trainer/state`),
   seedTrainer: (skills) => req(`/api/${getUserId()}/trainer/seed`, { method: 'POST', body: JSON.stringify({ skills }) }),
   postBlockResult: (skills) => req(`/api/${getUserId()}/trainer/block-result`, { method: 'POST', body: JSON.stringify({ skills }) }),

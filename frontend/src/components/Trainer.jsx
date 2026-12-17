@@ -45,7 +45,8 @@ export default function Trainer({ onBack }) {
 
   const load = () => {
     setPhase('loading');
-    ensureStates().then((s) => { setLocal(s); setRange(voiceRange()); setPhase('home'); }).catch(() => setPhase('error'));
+    // вход в настоящую тренировку: копия не старше 20 минут (иначе сверяемся с сервером — на случай занятий с другого устройства)
+    ensureStates({ maxAgeMs: 20 * 60 * 1000 }).then((s) => { setLocal(s); setRange(voiceRange()); setPhase('home'); }).catch(() => setPhase('error'));
   };
   useEffect(() => { warmUp(); load(); /* eslint-disable-next-line */ }, []); // копия свежее 15 минут берётся с устройства, старше — с сервера
 

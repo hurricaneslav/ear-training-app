@@ -1,6 +1,6 @@
 // Запуск: node src/trainer/evaluate.test.mjs  (из папки frontend)
 import assert from 'node:assert/strict';
-import { evalNotes, evalHold, evalAttack, evalDynamics, evalSiren, evalRange } from './evaluate.js';
+import { evalNotes, evalHold, evalAttack, evalDynamics, evalSiren, evalRange, OnsetTracker, findOnset, alignShift, shiftNotes, voicedSeconds } from './evaluate.js';
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log('ok  ' + name); };
@@ -55,6 +55,41 @@ test('диапазон: устойчивая нота выше границы р
   assert.ok(b.r < 1 && b.extend == null);
   const lo = gen(0, 4, () => ({ midi: 41.8, rms: 0.1 }));
   assert.equal(evalRange(lo, { start: 0, dur: 4 }, 'lo', 43).extend, 42);
+});
+
+test('вступление: находит начало пения, не ловит короткие щелчки и дыхание', () => {
+  const fr = [...gen(0, 2, () => ({ midi: null })), ...gen(2.0, 2.06, () => ({ midi: 84, rms: 0.1 })), ...gen(2.06, 3.0, () => ({ midi: null })), ...gen(3.0, 6, () => ({ midi: 55, rms: 0.1 }))];
+  const o = findOnset(fr, 1.0);
+  assert.ok(o >= 2.99 && o <= 3.05, 'onset ' + o);
+  assert.equal(findOnset(gen(0, 5, () => ({ midi: null })), 0), null);
+  assert.equal(findOnset(gen(0, 5, (t) => ({ midi: t % 0.3 < 0.1 ? 55 : null })), 0), null, 'отрывистые щелчки — не вступление');
+});
+
+test('вступление: прыжок высоты начинает новый отрезок, а не продлевает старый', () => {
+  const fr = [...gen(0, 0.1, () => ({ midi: 70 })), ...gen(0.1, 0.4, () => ({ midi: 55 }))];
+  const o = findOnset(fr, 0);
+  assert.ok(o >= 0.09 && o <= 0.14, 'onset ' + o);
+});
+
+test('выравнивание: позднее и раннее вступление дают тот же результат, что и вовремя', () => {
+  const mk = (start) => [{ midi: 60, start, end: start + 1, dur: 1, scored: true }, { midi: 64, start: start + 1, end: start + 2, dur: 1, scored: true }];
+  const sung = (offset) => [...gen(0, 2, () => ({ midi: null })), ...gen(2 + offset, 3 + offset, () => ({ midi: 60, rms: 0.1 })), ...gen(3 + offset, 4 + offset, () => ({ midi: 64, rms: 0.1 }))];
+  for (const off of [-1.0, 0, 1.4]) {
+    const fr = sung(off);
+    const sh = alignShift(findOnset(fr, 1.0), 2.0);
+    assert.ok(Math.abs(sh - off) < 0.08, `сдвиг ${sh} для ${off}`);
+    const aligned = evalNotes(fr, shiftNotes(mk(2.0), sh), 35, 'exact').r;
+    assert.equal(aligned, 1, `при вступлении ${off} с выравниванием — все ноты`);
+  }
+  assert.ok(evalNotes(sung(1.4), mk(2.0), 35, 'exact').r < 1, 'без выравнивания позднее вступление терялось');
+  assert.equal(alignShift(null, 2.0), 0);
+  assert.equal(alignShift(9, 2.0), 2.2); assert.equal(alignShift(-5, 2.0), -1.5);
+});
+
+test('голос не услышан: мало распознанных секунд — это отсутствие записи, а не промах', () => {
+  assert.ok(voicedSeconds(gen(0, 10, () => ({ midi: null })), 0, 10) < 0.01);
+  assert.ok(voicedSeconds(gen(0, 10, (t) => ({ midi: t > 8 && t < 8.1 ? 55 : null })), 0, 10) < 0.35);
+  assert.ok(voicedSeconds(gen(0, 10, () => ({ midi: 55 })), 2, 6) > 3.5);
 });
 
 console.log(`\n${n} тестов прошло`);
