@@ -1,8 +1,9 @@
 // Ядро «Тренировки дня»: состояние навыков, стадии, повторение по Лейтнеру, открытие материала,
 // генератор плана. Без UI и без обращений к серверу — всё чистые функции (проверяются в engine.test.mjs).
-import { SKILLS, SKILL_BY_ID, hasHear, hasSing } from './skills.js';
+import { SKILLS, SKILL_BY_ID, hasHear, hasSing, READY_MASTERY, gateOpen } from './skills.js';
 import { singFeasible } from './material.js';
 import { DEFAULT_RANGE } from './range.js';
+import { pickMusic, musicBlock } from './music.js';
 
 export const CFG = {
   ALPHA: 0.25,            // вес новой попытки в скользящем среднем mastery
@@ -12,7 +13,7 @@ export const CFG = {
   MIN_SESSIONS: 2,        // повышение — только если успех набран минимум в 2 разных сессиях
   DEMOTE_WINDOW: 6,
   DEMOTE_RATE: 0.55,      // меньше этой доли успехов в окне из 6 → стадия вниз
-  READY_MASTERY: 0.7,
+  READY_MASTERY,
   LEITNER_DAYS: [0, 1, 3, 7, 14, 30],
   RECENT_MAX: 20,
   FULL_SLOTS: ['warmup', 'main', 'main', 'main', 'weak', 'final'], // ~15 минут
@@ -25,6 +26,13 @@ export const CFG = {
   EST_MIN: { hear: 2, sing: 3 },
   CONFUSION_FOCUS: 3,      // столько раз спутал одно с другим — повод для блока «различай X и Y»
   CONTROL_EVERY: 10,       // раз в N сессий — контрольный срез без подсказок
+  // Квоты времени по трекам (сумма = 1). Считаются среди ДОСТУПНЫХ треков: пока аккорды или гармония не открыты,
+  // их доля делится между остальными пропорционально квотам.
+  TRACK_QUOTA: { B: 0.30, D: 0.25, A: 0.20, F: 0.10, C: 0.10, E: 0.05 },
+  LEDGER_DECAY: 0.85,      // «память» о потраченном времени: вес прошлых дней падает на 15% в день (≈ окно в неделю)
+  CATCHUP_MAX: 5,          // минут: не больше этого «долга» трека учитываем за раз (только что открытый трек не заберёт всё)
+  PLAN_EST: 2.5,           // минут на блок при распределении по трекам (точная оценка блока известна позже)
+  MUSIC_EST: 2.5,          // минут на музыкальный блок
 };
 
 // ---------- даты (строки YYYY-MM-DD) ----------
@@ -177,6 +185,26 @@ export function applyBlock(states, items, ctx) {
   return { states: after, touched: [...touched], events };
 }
 
+// ---------- «память» затраченного времени по трекам (для квот) ----------
+export const TRACKS = ['A', 'B', 'C', 'D', 'E', 'F'];
+export const emptyLedger = () => Object.fromEntries(TRACKS.map((t) => [t, 0]));
+// minutes по трекам; со временем забывается: за каждый прошедший день вес падает в LEDGER_DECAY раз
+export const decayLedger = (ledger, days) => {
+  const k = Math.pow(CFG.LEDGER_DECAY, Math.max(0, days));
+  return Object.fromEntries(TRACKS.map((t) => [t, ((ledger && ledger[t]) || 0) * k]));
+};
+export const addToLedger = (ledger, track, minutes) => {
+  const l = { ...emptyLedger(), ...(ledger || {}) };
+  if (TRACKS.includes(track)) l[track] += minutes;
+  return l;
+};
+// Сколько минут плана/сессии приходится на каждый трек (музыкальный блок — отдельной строкой M)
+export function minutesByTrack(blocks) {
+  const out = { ...emptyLedger(), M: 0 };
+  blocks.forEach((b) => { out[b.track] = (out[b.track] || 0) + b.est; });
+  return out;
+}
+
 // ---------- план ----------
 function rngFromSeed(seed) { // детерминированный генератор: план на день одинаков в превью и в сессии
   let h = 2166136261;
@@ -212,10 +240,11 @@ export function modalitiesFor(def, sk, opts) {
 const blockOf = (c, role, modality, extra = {}) => ({
   skillId: c.def.id, track: c.def.track, family: c.def.family, modality, stage: c.sk.stage, role, title: c.def.title,
   est: modality === 'hear' ? CFG.EST_MIN.hear : c.def.family === 'motor' ? 2 : CFG.EST_MIN.sing, ...extra,
-});
+}); 
 
 function candidatesOf(states, today, opts, { relaxDue = false } = {}) {
-  let cands = SKILLS.filter((d) => states[d.id] && states[d.id].unlocked).map((def) => {
+  const gate = gateOpen(states); // септаккорды и всё, что от них зависит, — только после освоения ступеней и фраз
+  let cands = SKILLS.filter((d) => states[d.id] && states[d.id].unlocked && (!d.gated || gate)).map((def) => {
     const sk = states[def.id];
     const mods = modalitiesFor(def, sk, opts);
     const ready = isReady(sk, def);
@@ -234,7 +263,37 @@ function chooseModality(c, prevModality, rng) {
   return rng() < 0.75 ? other : c.mods[0];
 }
 
-export function buildPlan({ states, today, mode = 'full', length = 15, seed = today, range = DEFAULT_RANGE, mic = true }) {
+// ---------- квоты по трекам ----------
+// Выбор трека для следующего блока: тот, у кого самый большой «долг» перед своей квотой.
+// avail — сколько блоков ещё можно взять по каждому треку; base — минуты, уже потраченные (память + текущий план);
+// exclude — трек, который не брать (предыдущий блок), если есть из чего выбирать.
+// Квота считается среди ДОСТУПНЫХ треков (avail > 0): долг = квота_доля × всего_минут − минут_трека.
+export function pickTrack(avail, base, rng, exclude = null) {
+  let ts = Object.keys(avail).filter((t) => avail[t] > 0 && CFG.TRACK_QUOTA[t] != null);
+  if (exclude && ts.some((t) => t !== exclude)) ts = ts.filter((t) => t !== exclude);
+  if (!ts.length) return null;
+  const wsum = ts.reduce((a, t) => a + CFG.TRACK_QUOTA[t], 0);
+  const total = ts.reduce((a, t) => a + (base[t] || 0), 0);
+  let best = null, bv = -Infinity;
+  for (const t of ts) {
+    const w = CFG.TRACK_QUOTA[t] / wsum;
+    const deficit = Math.min(CFG.CATCHUP_MAX, w * total - (base[t] || 0));
+    const v = deficit + CFG.TRACK_QUOTA[t] * 1e-2 + rng() * 1e-4; // при равном долге — трек с большей квотой
+    if (v > bv) { bv = v; best = t; }
+  }
+  return best;
+}
+
+// Музыкальный блок: мелодия на сегодня (дескриптор; ноты своей мелодии подгружает MusicRunner)
+export function buildMusicBlock({ range, rng, music }) {
+  const m = music || {};
+  const desc = pickMusic({ range, rng, melodies: m.melodies || [], recent: m.recent || [], avoid: m.avoid || null });
+  return desc ? musicBlock(desc, CFG.MUSIC_EST) : null;
+}
+
+// music: false — без музыкального блока; { melodies, recent } — откуда брать мелодию.
+// Музыкальный блок есть в полных тренировках с микрофоном; в «минимуме» (≈5 минут) его нет — это «аварийный» режим.
+export function buildPlan({ states, today, mode = 'full', length = 15, seed = today, range = DEFAULT_RANGE, mic = true, ledger = null, music = {} }) {
   const rng = rngFromSeed(`${seed}|${today}`);
   const opts = { range, mic };
   const baseSlots = mode === 'minimum' ? CFG.MIN_SLOTS : (CFG.SLOTS_BY_MIN[length] || CFG.FULL_SLOTS);
@@ -246,9 +305,11 @@ export function buildPlan({ states, today, mode = 'full', length = 15, seed = to
   const slots = [...baseSlots];
   const maxBlocks = Math.max(2, byPrio.length * 2);
   while (slots.length > maxBlocks && slots.lastIndexOf('main') > -1) slots.splice(slots.lastIndexOf('main'), 1);
+  const N = slots.length;
 
-  const used = new Set();
-  const take = (list) => { const c = list.find((x) => !used.has(x.def.id)); if (c) used.add(c.def.id); return c || null; };
+  const usage = {};
+  const use = (c) => { usage[c.def.id] = (usage[c.def.id] || 0) + 1; return c; };
+  const isUsed = (c) => (usage[c.def.id] || 0) > 0;
   const frontier = byPrio.filter((c) => !c.ready);
   const started = frontier.filter((c) => !c.fresh);
   const review = byPrio.filter((c) => c.ready && c.due).sort((a, b) => overdue(b.sk, today) - overdue(a.sk, today));
@@ -259,42 +320,95 @@ export function buildPlan({ states, today, mode = 'full', length = 15, seed = to
   const easy = [...byPrio].sort((a, b) => a.sk.stage - b.sk.stage || b.sk.mastery - a.sk.mastery);
   const motor = byPrio.filter((c) => c.def.track === 'F');
 
-  const picks = {};
-  const add = (role, c) => { if (c) (picks[role] = picks[role] || []).push(c); return c; };
-  const wantMain = slots.filter((s) => s === 'main').length;
-  const confused = weakList.filter((c) => c.mods.includes('hear') && c.def.family === 'interval' && topConfusion(c.sk));
-  const conf = take(confused); // частая путаница — место слабого блока «различай X и Y», резервируем заранее
-  const warm = take(motor); // разминка — по возможности моторика (трек F): берём её первой, чтобы основные блоки её не заняли
-  // основные блоки: 1-й — начатый навык «на границе», 2-й — повторение по сроку, 3-й — новый материал, дальше — снова граница
-  for (let k = 0; k < wantMain; k++) {
-    const pickK = k === 1 ? take(review) || take(started) : k === 2 ? take(fresh) || take(started) : take(started);
-    add('main', pickK || take(frontier) || take(byPrio));
-  }
-  // слабое место: сначала навык с частой путаницей (блок «различай X и Y»), потом самый низкий mastery
-  add('weak', conf || take(weakList.filter((c) => c.sk.attempts >= 3)) || take(weakList) || take(byPrio));
-  // разминка — по возможности моторика (трек F), иначе лёгкое освоенное; финал — освоенное
-  add('warmup', warm || take(highList) || take(easy));
-  if (slots.includes('final')) add('final', take(highList) || take(easy));
+  // Взять навык ИЗ ЗАДАННОГО ТРЕКА: первый неиспользованный из списков по порядку; иначе любой неиспользованный
+  // трека по приоритету; иначе повтор (не больше двух раз за план). null — в треке ничего не осталось.
+  const takeIn = (t, ...lists) => {
+    for (const l of lists) { const c = l.find((x) => x.def.track === t && !isUsed(x)); if (c) return use(c); }
+    let c = byPrio.find((x) => x.def.track === t && !isUsed(x));
+    if (c) return use(c);
+    c = byPrio.find((x) => x.def.track === t && (usage[x.def.id] || 0) < 2);
+    return c ? use(c) : null;
+  };
+  const takeAny = () => {
+    const c = byPrio.find((x) => !isUsed(x)) || byPrio.find((x) => (usage[x.def.id] || 0) < 2) || byPrio[0];
+    return use(c);
+  };
 
-  const idx = {};
-  let chosen = slots.map((role) => {
-    const list = picks[role] || [];
-    const i = idx[role] = (idx[role] || 0);
-    idx[role] += 1;
-    const c = list[i] || byPrio[(i + slots.indexOf(role)) % byPrio.length];
-    return c ? { c, role } : null;
-  }).filter(Boolean);
+  // --- 1. частая путаница: слабое место превращается в блок «различай X и Y» (резервируем заранее, он идёт от трека A)
+  const weakIdx = slots.indexOf('weak');
+  const conf = weakIdx > -1 ? weakList.find((c) => c.mods.includes('hear') && c.def.family === 'interval' && topConfusion(c.sk)) || null : null;
 
-  // не больше одного блока подряд из одного трека (по возможности); разминку и финал с места не двигаем
-  const movable = (b) => (b.role === 'main' || b.role === 'weak') && b.c !== conf; // блок «различай X и Y» остаётся на своём месте
-  for (let i = 1; i < chosen.length; i++) {
-    if (!movable(chosen[i]) || chosen[i].c.def.track !== chosen[i - 1].c.def.track) continue;
-    const j = chosen.findIndex((b, k) => k > i && movable(b) && b.c.def.track !== chosen[i - 1].c.def.track);
-    if (j > -1) [chosen[i].c, chosen[j].c] = [chosen[j].c, chosen[i].c];
+  // --- 2. распределение слотов по трекам: каждый раз — трек с наибольшим долгом перед квотой
+  // ёмкость трека: по одному блоку на навык; если навыков в плане меньше, чем слотов (новичок), — по два
+  const perSkill = byPrio.length >= N ? 1 : 2;
+  const avail = {};
+  byPrio.forEach((c) => { avail[c.def.track] = (avail[c.def.track] || 0) + perSkill; });
+  const base = { ...emptyLedger(), ...(ledger || {}) };
+  const roleTrack = new Array(N).fill(null);
+  let toAllocate = N;
+  if (conf) { roleTrack[weakIdx] = conf.def.track; avail[conf.def.track] -= 1; base[conf.def.track] += CFG.PLAN_EST; toAllocate -= 1; }
+  const pool = [];
+  for (let k = 0; k < toAllocate; k++) {
+    const t = pickTrack(avail, base, rng) || Object.keys(avail)[0];
+    pool.push(t); avail[t] -= 1; base[t] += CFG.PLAN_EST;
   }
+
+  // --- 3. роли → треки. Разминка — моторика (если трек F выпал); остальные позиции раскладываем так, чтобы соседние
+  //        блоки были из разных треков (где это возможно), а затем меняем местами, чтобы слабое место досталось треку
+  //        с самым слабым навыком, а финал — треку с самым освоенным.
+  const trackWeak = (t) => Math.min(Infinity, ...attempted.filter((c) => c.def.track === t).map((c) => c.sk.mastery));
+  const trackStrong = (t) => Math.max(-1, ...attempted.filter((c) => c.def.track === t).map((c) => c.sk.mastery));
+  const pull = (t) => { const i = pool.indexOf(t); if (i > -1) pool.splice(i, 1); return t; };
+  const warmIdx = slots.indexOf('warmup'), finalIdx = slots.indexOf('final');
+  const fixed = new Set();
+  if (conf) fixed.add(weakIdx);
+  if (warmIdx > -1) {
+    const w = pool.includes('F') ? 'F' : pool.reduce((a, b) => (trackStrong(b) > trackStrong(a) ? b : a));
+    roleTrack[warmIdx] = pull(w); fixed.add(warmIdx);
+  }
+  for (let p = 0; p < N; p++) { // жадно слева направо: трек, которого осталось больше всего и который не равен соседям
+    if (roleTrack[p] != null) continue;
+    const nbr = [roleTrack[p - 1], fixed.has(p + 1) ? roleTrack[p + 1] : null].filter(Boolean);
+    const count = (t) => pool.filter((x) => x === t).length;
+    const uniq = [...new Set(pool)].sort((a, b) => count(b) - count(a) || CFG.TRACK_QUOTA[b] - CFG.TRACK_QUOTA[a]);
+    const options = uniq.filter((t) => !nbr.includes(t));
+    roleTrack[p] = pull(options.length ? options[0] : uniq[0]);
+  }
+  const clashes = (arr) => arr.reduce((n, t, i) => n + (i && t === arr[i - 1] ? 1 : 0), 0);
+  const swapIf = (a, b) => { // поменять треки местами, если соседей-одинаковых от этого не станет больше
+    if (a === b || a < 0 || b < 0 || fixed.has(a) || fixed.has(b) || roleTrack[a] === roleTrack[b]) return;
+    const x = [...roleTrack]; [x[a], x[b]] = [x[b], x[a]];
+    if (clashes(x) <= clashes(roleTrack)) { roleTrack[a] = x[a]; roleTrack[b] = x[b]; }
+  };
+  const movable = slots.map((r, p) => p).filter((p) => !fixed.has(p));
+  const tracksHere = (ps) => [...new Set(ps.map((p) => roleTrack[p]))];
+  if (weakIdx > -1 && !conf) {
+    const t = tracksHere(movable).reduce((a, b) => (trackWeak(b) < trackWeak(a) ? b : a));
+    swapIf(weakIdx, movable.find((p) => roleTrack[p] === t && p !== weakIdx));
+  }
+  if (finalIdx > -1) {
+    const t = tracksHere(movable.filter((p) => p !== weakIdx)).reduce((a, b) => (trackStrong(b) > trackStrong(a) ? b : a));
+    swapIf(finalIdx, movable.find((p) => roleTrack[p] === t && p !== finalIdx && p !== weakIdx));
+  }
+
+  // --- 4. навык внутри трека — по роли. Порядок выбора: путаница → разминка → слабое место → основные → финал
+  const chosen = new Array(N).fill(null);
+  if (conf) chosen[weakIdx] = use(conf);
+  if (warmIdx > -1) { const t = roleTrack[warmIdx]; chosen[warmIdx] = (t === 'F' ? takeIn(t, motor) : takeIn(t, highList, easy)) || takeAny(); }
+  if (weakIdx > -1 && !conf) chosen[weakIdx] = takeIn(roleTrack[weakIdx], weakList.filter((c) => c.sk.attempts >= 3), weakList) || takeAny();
+  let mainK = 0;
+  slots.forEach((role, p) => {
+    if (role !== 'main') return;
+    const t = roleTrack[p], k = mainK++;
+    // 1-й основной — начатый навык «на границе», 2-й — повторение по сроку, 3-й — новый материал, дальше — снова граница
+    const c = k === 1 ? takeIn(t, review, started) : k === 2 ? takeIn(t, fresh, started) : takeIn(t, started);
+    chosen[p] = c || takeIn(t, frontier) || takeAny();
+  });
+  if (finalIdx > -1) chosen[finalIdx] = takeIn(roleTrack[finalIdx], highList, easy) || takeAny();
 
   let prev = null;
-  const blocks = chosen.map(({ c, role }) => {
+  const blocks = chosen.map((c, p) => {
+    const role = slots[p];
     const modality = chooseModality(c, prev, rng);
     prev = modality;
     const extra = {};
@@ -305,15 +419,20 @@ export function buildPlan({ states, today, mode = 'full', length = 15, seed = to
     return blockOf(c, role, modality, extra);
   });
   const firstMain = blocks.find((b) => b.role === 'main') || blocks[0];
-  return {
-    mode, blocks, minutes: blocks.reduce((a, b) => a + b.est, 0),
-    goal: firstMain ? `${firstMain.modality === 'sing' ? 'пение — ' : ''}${firstMain.title}` : '',
-  };
+  const goal = firstMain ? `${firstMain.modality === 'sing' ? 'пение — ' : ''}${firstMain.title}` : '';
+
+  // --- 5. музыкальный блок — в конце полной тренировки (нужен микрофон; в «минимуме» его нет)
+  if (mode === 'full' && mic && music !== false) {
+    const mb = buildMusicBlock({ range, rng, music });
+    if (mb) blocks.push(mb);
+  }
+  return { mode, blocks, minutes: Math.round(blocks.reduce((a, b) => a + b.est, 0) * 10) / 10, goal };
 }
 
-// Продолжение тренировки («ещё 5 минут» и бесконечный режим): следующие блоки по той же прогрессии.
-// Берём то, что на границе и ещё не освоено, затем новое и просроченное; не повторяем навыки последних блоков.
-export function nextBlocks({ states, today, count = 2, recent = [], prevModality = null, seed = '', range = DEFAULT_RANGE, mic = true }) {
+// Продолжение тренировки («ещё 5 минут» и бесконечный режим): следующие блоки по той же прогрессии и по тем же квотам.
+// ledger — уже с учётом блоков этой сессии. Берём то, что на границе и ещё не освоено, затем новое и просроченное;
+// не повторяем навыки последних блоков и не берём подряд два блока из одного трека.
+export function nextBlocks({ states, today, count = 2, recent = [], prevModality = null, seed = '', range = DEFAULT_RANGE, mic = true, ledger = null }) {
   const rng = rngFromSeed(`${seed}|${today}|${recent.length}`);
   const cands = candidatesOf(states, today, { range, mic }, { relaxDue: true })
     .map((c) => ({ ...c, priority: c.priority + rng() * 1e-3 }));
@@ -326,16 +445,27 @@ export function nextBlocks({ states, today, count = 2, recent = [], prevModality
   const again = cands.filter((c) => recentSet.has(c.def.id))
     .sort((a, b) => recent.lastIndexOf(a.def.id) - recent.lastIndexOf(b.def.id) || b.priority - a.priority);
   const order = [...frontier, ...rest, ...again];
+  const base = { ...emptyLedger(), ...(ledger || {}) };
   const out = [];
-  const lastTrack = () => (out.length ? out[out.length - 1].track : null);
-  let pm = prevModality;
   const taken = new Set();
+  let lastSkill = recent.length ? recent[recent.length - 1] : null;
+  let lastTrack = lastSkill && SKILL_BY_ID[lastSkill] ? SKILL_BY_ID[lastSkill].track : null;
+  let pm = prevModality;
   for (let i = 0; i < count && order.length; i++) {
-    const c = order.find((x) => !taken.has(x.def.id) && x.def.track !== lastTrack()) || order.find((x) => !taken.has(x.def.id)) || order[0];
+    let free = order.filter((x) => !taken.has(x.def.id) && x.def.id !== lastSkill);
+    if (!free.length) free = order.filter((x) => x.def.id !== lastSkill);
+    if (!free.length) free = order;
+    const avail = {};
+    free.forEach((x) => { avail[x.def.track] = (avail[x.def.track] || 0) + 1; });
+    const t = pickTrack(avail, base, rng, lastTrack);
+    const c = free.find((x) => x.def.track === t) || free[0];
     taken.add(c.def.id);
     const modality = chooseModality(c, pm, rng);
     pm = modality;
-    out.push(blockOf(c, 'extra', modality));
+    const b = blockOf(c, 'extra', modality);
+    base[b.track] += b.est;
+    out.push(b);
+    lastSkill = c.def.id; lastTrack = b.track;
   }
   return out;
 }
@@ -361,16 +491,25 @@ export function buildControlPlan({ states, today, range = DEFAULT_RANGE, mic = t
   return { mode: 'control', blocks, minutes: blocks.reduce((a, b) => a + b.est, 0), goal: 'контрольный срез без подсказок' };
 }
 
-// Замена блока кнопкой «другое»: берёт следующий по приоритету навык, которого ещё нет в плане
-export function replaceBlock({ states, today, plan, index, range = DEFAULT_RANGE, mic = true }) {
+// Замена блока кнопкой «другое»: берёт следующий по приоритету навык ИЗ ТОГО ЖЕ ТРЕКА (квота плана сохраняется),
+// которого ещё нет в плане; если в треке больше ничего нет — из другого трека. Музыкальный блок меняется на другую мелодию.
+export function replaceBlock({ states, today, plan, index, range = DEFAULT_RANGE, mic = true, music = {} }) {
+  const cur = plan.blocks[index];
+  if (cur && cur.role === 'music') {
+    const rng = rngFromSeed(`${today}|music|${index}|${cur.music ? cur.music.name : ''}`);
+    const mb = buildMusicBlock({ range, rng, music: { ...music, avoid: cur.music } });
+    if (!mb || (mb.music.kind === cur.music.kind && (mb.music.levelId || mb.music.melodyId) === (cur.music.levelId || cur.music.melodyId))) return plan;
+    return { ...plan, blocks: plan.blocks.map((b, i) => (i === index ? mb : b)) };
+  }
   const taken = new Set(plan.blocks.map((b) => b.skillId));
   const cands = candidatesOf(states, today, { range, mic }, { relaxDue: true }).filter((c) => !taken.has(c.def.id))
     .sort((a, b) => b.priority - a.priority);
   const prev = plan.blocks[index - 1], next = plan.blocks[index + 1];
-  const pick = cands.find((c) => c.def.track !== (prev && prev.track) && c.def.track !== (next && next.track)) || cands[0];
+  const pick = cands.find((c) => cur && c.def.track === cur.track)
+    || cands.find((c) => c.def.track !== (prev && prev.track) && c.def.track !== (next && next.track)) || cands[0];
   if (!pick) return plan;
   const rng = rngFromSeed(`${today}|${index}|${taken.size}`);
   const modality = chooseModality(pick, prev && prev.modality, rng);
   const blocks = plan.blocks.map((b, i) => (i === index ? blockOf(pick, b.role, modality) : b));
-  return { ...plan, blocks, minutes: blocks.reduce((a, b) => a + b.est, 0) };
+  return { ...plan, blocks, minutes: Math.round(blocks.reduce((a, b) => a + b.est, 0) * 10) / 10 };
 }

@@ -2,7 +2,7 @@
 // между серверным видом (короткие ключи) и рабочим видом движка, миграция и настройки на устройстве.
 import { api } from '../api.js';
 import { getData, loadData, patchData } from '../data.js';
-import { initialStates, refreshUnlocks, seedStates, fromApi, toApi } from './engine.js';
+import { initialStates, refreshUnlocks, seedStates, fromApi, toApi, decayLedger, addToLedger, emptyLedger, diffDays } from './engine.js';
 import { loadRange, saveRange, clampRange } from './range.js';
 import { localDay } from '../streak.js';
 
@@ -34,6 +34,31 @@ export const setNoMic = (v) => { try { localStorage.setItem(NOMIC, v ? '1' : '0'
 const MIN_KEY = 'trainer_minutes';
 export const getMinutes = () => { try { const v = Number(localStorage.getItem(MIN_KEY)); return [10, 15, 20].includes(v) ? v : 15; } catch (e) { return 15; } };
 export const setMinutes = (v) => { try { localStorage.setItem(MIN_KEY, String(v)); } catch (e) { /* не страшно */ } };
+
+// «Память» о том, сколько минут ушло на каждый трек (для квот плана). Лежит только на устройстве: это не прогресс,
+// а скользящая сводка за ~неделю (вес прошлых дней падает на 15% в день). Нет данных — все нули, план идёт строго по квотам.
+const LEDGER_KEY = 'trainer_track_ledger';
+export function getLedger(day = localDay()) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LEDGER_KEY));
+    if (raw && raw.day && raw.v) return decayLedger(raw.v, Math.max(0, diffDays(day, raw.day)));
+  } catch (e) { /* нет сохранённого */ }
+  return emptyLedger();
+}
+export function addLedger(track, minutes, day = localDay()) {
+  const next = addToLedger(getLedger(day), track, minutes);
+  try { localStorage.setItem(LEDGER_KEY, JSON.stringify({ day, v: next })); } catch (e) { /* не страшно */ }
+  return next;
+}
+
+// Недавние мелодии музыкального блока (ключи «level:8», «melody:12»), чтобы мелодии не повторялись подряд
+const MUSIC_KEY = 'trainer_music_recent';
+export const getMusicRecent = () => { try { const v = JSON.parse(localStorage.getItem(MUSIC_KEY)); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+export function pushMusicRecent(key, keep = 3) {
+  const next = [...getMusicRecent().filter((k) => k !== key), key].slice(-keep);
+  try { localStorage.setItem(MUSIC_KEY, JSON.stringify(next)); } catch (e) { /* не страшно */ }
+  return next;
+}
 
 // Диапазон голоса: сервер главнее (если там уже есть), иначе локальный/по умолчанию
 export const voiceRange = () => { const m = peekMeta(); return m && m.voice ? clampRange(m.voice) : loadRange(); };

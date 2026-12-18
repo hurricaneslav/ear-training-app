@@ -7,8 +7,9 @@ import {
   IV, DIR_NAME, DEGREES, DEG_LABEL, CTX_NAME, MODES, CHORDS, INV_NAME, ROMAN, A_ORDER, DEGREE_ORDER,
   MODE_ORDER, noteName, pcName, chordTones, chordOnDegree,
 } from './theory.js';
-import { SKILLS, SKILL_BY_ID } from './skills.js';
+import { SKILLS, SKILL_BY_ID, gateOpen } from './skills.js';
 import { fitTonics, pickTonic, maxSpan } from './range.js';
+import { bpmFor } from './timing.js';
 
 export const HEAR_TRIALS = 6;
 export const OPTION_COUNT = [2, 4, 6, 8, 8];
@@ -19,7 +20,10 @@ export const fixedRootStage = (stage) => stage <= 3;
 const rint = (rng, a, b) => a + Math.floor(rng() * (b - a + 1));
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length)];
 const shuffle = (arr, rng) => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const unlocked = (states, id) => !!(states && states[id] && states[id].unlocked);
+// Навык «открыт» для подбора вариантов ответа — и не закрыт гейтом септаккордов (иначе при старом прогрессе
+// септаккорды всплывали бы среди вариантов в упражнениях на трезвучия раньше времени).
+const unlocked = (states, id) => !!(states && states[id] && states[id].unlocked)
+  && !(SKILL_BY_ID[id] && SKILL_BY_ID[id].gated && !gateOpen(states));
 
 // =====================================================================
 // РАСПОЗНАВАНИЕ
@@ -156,16 +160,17 @@ export function hearTrials(def, stage, ctx, n = HEAR_TRIALS) {
 // =====================================================================
 // ПЕНИЕ
 // =====================================================================
-const mkEx = (def, o) => ({
-  type: 'sing', skillId: def.id, bpm: 72, exact: true, preview: false, drone: null, droneAlways: false,
+export const mkEx = (def, o) => ({
+  type: 'sing', skillId: def ? def.id : null, bpm: 72, exact: true, preview: false, drone: null, droneAlways: false,
   backing: [], backingAlways: false, scoring: { kind: 'notes' }, ...o,
 });
-const spanOf = (events) => ({ min: Math.min(...events.map((e) => e.semi)), max: Math.max(...events.map((e) => e.semi)) });
-const tonicFor = (span, ctx) => {
+export const spanOf = (events) => ({ min: Math.min(...events.map((e) => e.semi)), max: Math.max(...events.map((e) => e.semi)) });
+export const tonicFor = (span, ctx) => {
   if (ctx.fixedTonic != null && fitTonics(span, ctx.range).includes(ctx.fixedTonic)) return ctx.fixedTonic;
   return pickTonic(span, ctx.range, ctx.rng, { avoid: ctx.avoid || [] });
 };
-const seq = (semis, beats = 1, lastBeats = 2) => {
+// Все ноты одной длины. Удлинённая последняя нота — только по явному lastBeats (кадансовая фраза, см. makePhrase).
+const seq = (semis, beats = 1, lastBeats = beats) => {
   let t = 0;
   return semis.map((semi, i) => { const b = i === semis.length - 1 ? lastBeats : beats; const e = { semi, start: t, beats: b, scored: true }; t += b; return e; });
 };
@@ -218,12 +223,12 @@ function singMode(def, stage, ctx) {
     const [a, b] = pick(ctx.rng, pairs);
     semis = [a, b, a, b, 0]; text = 'скачки по ступеням лада';
   }
-  const events = seq(semis, 1, 2);
+  const events = seq(semis, 1);
   const span = spanOf(events);
   const tonic = tonicFor(span, ctx);
   if (tonic == null) return null;
   return mkEx(def, {
-    tonic, events, bpm: 72, span, cueBeats: 2, drone: 0,
+    tonic, events, bpm: bpmFor(stage), span, cueBeats: 2, drone: 0,
     prompt: `${m.name}: ${text}, тоника ${noteName(tonic)}`, sub: events.map((e) => DEG_LABEL[((e.semi % 12) + 12) % 12]).join(' '),
   });
 }
@@ -236,12 +241,12 @@ function singChord(def, stage, ctx) {
   const tones = chordTones(type, inv);
   const up = [...tones];
   const semis = stage >= 3 ? [...up, ...[...up].reverse().slice(1)] : up;
-  const events = seq(semis, 1, 2);
+  const events = seq(semis, 1);
   const span = spanOf(events);
   const tonic = tonicFor(span, ctx);
   if (tonic == null) return null;
   return mkEx(def, {
-    tonic, events, bpm: 66, span, cueBeats: 2,
+    tonic, events, bpm: bpmFor(stage), span, cueBeats: 2,
     prompt: `${CHORDS[type].name} от ${noteName(tonic)}${inv ? ` — ${INV_NAME[inv]}` : ''}`,
     sub: `арпеджио ${stage >= 3 ? 'вверх и вниз' : 'вверх'}`,
   });
@@ -254,12 +259,12 @@ function singChordDeg(def, stage, ctx) {
   for (const idx of order) {
     const rel = chordOnDegree(sc, idx, size).map((x) => sc[idx] + x);
     const semis = stage >= 3 ? [...rel, ...[...rel].reverse().slice(1)] : rel;
-    const events = seq(semis, 1, 2);
+    const events = seq(semis, 1);
     const span = spanOf(events);
     const tonic = tonicFor(span, ctx);
     if (tonic == null) continue;
     return mkEx(def, {
-      tonic, events, bpm: 66, span, cueBeats: 2, drone: 0,
+      tonic, events, bpm: bpmFor(stage), span, cueBeats: 2, drone: 0,
       prompt: `${size === 3 ? 'Трезвучие' : 'Септаккорд'} ${ROMAN[idx]} ступени (${noteName(tonic)} ${CTX_NAME[c]})`,
       sub: `арпеджио ${stage >= 3 ? 'вверх и вниз' : 'вверх'}`,
     });
@@ -270,7 +275,8 @@ function singChordDeg(def, stage, ctx) {
 // ---- фразы ----
 const RHYTHMS = { quarters: [1], eighths: [1, 0.5, 0.5, 1, 0.5, 0.5], syncopa: [0.5, 1, 0.5, 1.5, 0.5, 1] };
 const WIDTH = { 3: 7, 4: 7, 5: 12, 6: 12, 8: 14 };
-export function makePhrase({ semis: S, len, rhythm = 'quarters', width, rng }) {
+// cadence: true — последняя нота удлиняется (кадансовая фраза «приходит домой»). По умолчанию все ноты фразы одной длины.
+export function makePhrase({ semis: S, len, rhythm = 'quarters', width, rng, cadence = false }) {
   const ext = [];
   for (let o = -2; o <= 2; o++) S.forEach((x) => ext.push(x + 12 * o));
   ext.sort((a, b) => a - b);
@@ -299,7 +305,8 @@ export function makePhrase({ semis: S, len, rhythm = 'quarters', width, rng }) {
   const durs = RHYTHMS[rhythm];
   let t = 0;
   return idxs.map((i, k) => {
-    const b = k === idxs.length - 1 ? Math.max(1.5, durs[k % durs.length]) : durs[k % durs.length];
+    const d = durs[k % durs.length];
+    const b = cadence && k === idxs.length - 1 ? Math.max(1.5, d) : d;
     const e = { semi: ext[i], start: t, beats: b, scored: true };
     t += b;
     return e;
@@ -312,12 +319,12 @@ function singEcho(def, stage, ctx) {
   const width = Math.min(wide ? 19 : WIDTH[len], maxSpan(ctx.range));
   if (width < 4) return null;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const events = makePhrase({ semis: MODES[mode].semis, len, rhythm, width, rng: ctx.rng });
+    const events = makePhrase({ semis: MODES[mode].semis, len, rhythm, width, rng: ctx.rng, cadence: !!def.params.cadence });
     const span = spanOf(events);
     const tonic = tonicFor(span, ctx);
     if (tonic == null) continue;
     return mkEx(def, {
-      tonic, events, bpm: rhythm === 'quarters' ? 72 : 66, span, cueBeats: 2, drone: 0, preview: true,
+      tonic, events, bpm: bpmFor(stage, rhythm), span, cueBeats: 2, drone: 0, preview: true,
       prompt: `Повтори фразу (${len} нот, ${MODES[mode].name.split(' (')[0].toLowerCase()}), тоника ${noteName(tonic)}`,
       sub: events.map((e) => DEG_LABEL[((e.semi % 12) + 12) % 12]).join(' '),
     });
@@ -401,7 +408,7 @@ function singVoice2(def, stage, ctx) {
     const tonic = tonicFor(span, ctx);
     if (tonic == null) continue;
     return mkEx(def, {
-      tonic, events: harm, bpm: 72, span, cueBeats: 2,
+      tonic, events: harm, bpm: bpmFor(stage), span, cueBeats: 2,
       backing: mel.map((e) => ({ midis: [tonic + e.semi], start: e.start, beats: e.beats })), backingAlways: true,
       prompt: `Спой ${steps === 2 ? 'терцию' : 'сексту'} над мелодией, тоника ${noteName(tonic)}`,
       sub: 'Мелодия звучит — ты поёшь второй голос выше.',

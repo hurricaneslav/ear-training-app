@@ -60,3 +60,60 @@ export function scoreAttempt(notes, frames, level, octave = 'any') {
   const results = notes.map((n) => scoreNote(frames, n, level.tol, octave));
   return { notes: results, ...summarize(results, level) };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Оценка ноты по УСТОЙЧИВОМУ ОТРЕЗКУ голоса (используется в «Тренировке дня»).
+// Вместо «выбросить первые 0.25 с» ищем внутри окна ноты самый длинный отрезок, на котором голос
+// «стоит на месте» (разброс высоты ≤ STABLE.band полутона, без провалов дольше STABLE.maxGap с),
+// и оцениваем только его: медиана отрезка против целевой ноты. Так не важно, сколько голос «подъезжал»
+// к ноте (на короткой ноте 0.5 с фиксированный пропуск съедал большую часть звука), а скользящая
+// «размазанная» нота, на которой голос ни разу не встал на месте, честно получает «не услышал».
+// Берём САМЫЙ ДЛИННЫЙ отрезок, а не самый удачный — иначе можно было бы «выхватить» случайно
+// попавшие в ноту полсекунды из шести.
+export const STABLE = {
+  band: 0.8,       // полутонов: допустимый разброс высоты внутри отрезка (вибрато ±30–40¢ укладывается)
+  maxGap: 0.12,    // с: провал в распознавании дольше этого рвёт отрезок
+  minFrames: 5,    // не меньше стольких кадров
+  minFrac: 0.3,    // отрезок — не короче 30% длины ноты…
+  minSec: 0.12,    // …но не короче 0.12 с
+  maxSec: 0.35,    // …и требовать больше 0.35 с не нужно
+};
+
+// frames — [{ t, midi|null }] по возрастанию t. Возвращает самый длинный устойчивый отрезок в [from, to].
+export function findStableRun(frames, from, to, opts = {}) {
+  const { band, maxGap } = { ...STABLE, ...opts };
+  const v = frames.filter((f) => f.t >= from && f.t <= to && f.midi != null);
+  let best = null, i = 0;
+  for (let j = 0; j < v.length; j++) {
+    if (j > 0 && v[j].t - v[j - 1].t > maxGap) i = j; // провал: новый отрезок
+    for (;;) { // сужаем слева, пока разброс больше допустимого
+      let lo = Infinity, hi = -Infinity;
+      for (let k = i; k <= j; k++) { if (v[k].midi < lo) lo = v[k].midi; if (v[k].midi > hi) hi = v[k].midi; }
+      if (hi - lo <= band) break;
+      i++;
+    }
+    const dur = v[j].t - v[i].t;
+    if (!best || dur >= best.dur) best = { i, j, dur, n: j - i + 1 }; // при равенстве — более поздний (голос уже устоялся)
+  }
+  return best ? { ...best, midis: v.slice(best.i, best.j + 1).map((f) => f.midi), from: v[best.i].t, to: v[best.j].t } : null;
+}
+
+export function scoreNoteStable(frames, note, tol, octave = 'any', opts = {}) {
+  const o = { ...STABLE, ...opts };
+  const need = Math.min(o.maxSec, Math.max(o.minSec, o.minFrac * note.dur));
+  const run = findStableRun(frames, note.start, note.end, o);
+  if (!run || run.n < o.minFrames || run.dur < need) {
+    return { err: null, absErr: null, score: 0, status: 'none', stable: false };
+  }
+  const errs = run.midis
+    .map((m) => (octave === 'exact' ? (m - note.midi) * 100 : foldCents((m - note.midi) * 100)))
+    .sort((a, b) => a - b);
+  const err = errs[errs.length >> 1];
+  const absErr = Math.abs(err);
+  let score;
+  if (absErr <= tol / 2) score = 1;
+  else if (absErr >= tol * 2) score = 0;
+  else score = 1 - (absErr - tol / 2) / (tol * 1.5);
+  const status = absErr <= tol ? 'hit' : absErr <= tol * 2 ? 'close' : 'miss';
+  return { err, absErr, score, status, stable: true, segFrom: run.from, segTo: run.to };
+}

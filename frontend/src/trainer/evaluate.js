@@ -1,14 +1,15 @@
 // Оценка попытки пения по кадрам с микрофона: frames = [{ t, midi|null, rms }] (t — секунды от начала попытки).
 // Чистые функции без аудио и DOM — проверяются в evaluate.test.mjs.
-import { scoreNote } from '../vocal/scoring.js';
+import { scoreNoteStable } from '../vocal/scoring.js';
 
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 const cents = (a, b) => (a - b) * 100;
 
-// Мелодия/ноты: каждая оцениваемая нота — по обычной оценке; результат попытки = доля попаданий.
+// Мелодия/ноты: каждая оцениваемая нота — по устойчивому отрезку голоса внутри ноты (scoreNoteStable);
+// результат попытки = доля попаданий.
 export function evalNotes(frames, notes, tol, octave) {
   const scored = notes.filter((n) => n.scored !== false);
-  const res = scored.map((n) => scoreNote(frames, n, tol, octave));
+  const res = scored.map((n) => scoreNoteStable(frames, n, tol, octave));
   const hits = res.filter((r) => r.status === 'hit').length;
   return { r: scored.length ? hits / scored.length : 0, results: res, scored };
 }

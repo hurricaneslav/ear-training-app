@@ -1,0 +1,119 @@
+// «Музыкальный блок» — короткая мелодия в конце каждой полной тренировки (2–3 минуты).
+// Зачем: тренер состоит из упражнений на отдельные навыки; этот блок возвращает ощущение музыки —
+// ты поёшь настоящую фразу, а не очередную последовательность нот. Прогресс навыков он НЕ меняет:
+// это награда и проверка «как оно звучит целиком», а не ещё одна строка в статистике.
+//
+// Откуда берётся мелодия: из твоих мелодий (раздел «Вокал» → «Свои мелодии») или из четырёх мелодических
+// уровней старого вокального раздела («Мелодия I–III», «Минорная мелодия»). Тональность подбирается так,
+// чтобы ВСЕ ноты лежали в комфортном диапазоне голоса (range.js); в одной тональности — все попытки блока.
+import { LEVELS } from '../vocal/levels.js';
+import { melodyToLevel } from '../vocal/melody.js';
+import { mkEx, spanOf, tonicFor } from './material.js';
+import { fitTonics } from './range.js';
+import { noteName, DEG_LABEL } from './theory.js';
+import { planAttempt } from './singPlan.js';
+
+export const MUSIC_LEVEL_IDS = [8, 9, 11, 13];   // «Мелодия I», «Минорная мелодия», «Мелодия II», «Мелодия III»
+export const MUSIC_FALLBACK_IDS = [0, 3];        // если ни одна мелодия не влезает в узкий диапазон: «Разминка», «Арпеджио»
+export const MUSIC_MIN_NOTES = 3;
+export const MUSIC_MAX_SEC = 20;                 // мелодия длиннее — берём её начало
+export const MUSIC_TARGET_SEC = 150;             // цель по времени блока: ~2.5 минуты
+export const MUSIC_MIN_ATTEMPTS = 3;
+export const MUSIC_MAX_ATTEMPTS = 5;
+export const MUSIC_OVERHEAD_SEC = 6;             // тап «Спеть», чтение результата, «Дальше»
+// Опора по номеру попытки: подпеваешь → эхо → по памяти (после одного прослушивания) → и дальше по памяти
+export const MUSIC_STAGES = [1, 2, 3, 3, 3];
+export const MUSIC_BPM = { min: 50, max: 96 };
+
+const keyOf = (d) => (d.kind === 'level' ? `level:${d.levelId}` : `melody:${d.melodyId}`);
+export const musicKey = keyOf;
+
+// ---------- мелодия → единый вид { key, name, bpm, tol, events } ----------
+const clampBpm = (b) => Math.max(MUSIC_BPM.min, Math.min(MUSIC_BPM.max, b || 72));
+
+export function levelItem(level) {
+  let t = 0;
+  const events = level.notes.map((n) => {
+    const [semi, beats] = Array.isArray(n) ? n : [n, 1];
+    const e = { semi, start: t, beats, scored: true };
+    t += beats;
+    return e;
+  });
+  return { key: `level:${level.id}`, name: level.name, bpm: clampBpm(level.bpm), tol: level.tol, events, trimmed: false };
+}
+
+// Оставляет начало мелодии не длиннее maxSec (по границе ноты)
+export function trimEvents(events, bpm, maxSec = MUSIC_MAX_SEC) {
+  const beat = 60 / bpm;
+  const out = events.filter((e) => (e.start + e.beats) * beat <= maxSec + 1e-9);
+  return { events: out, trimmed: out.length < events.length };
+}
+
+// melody — ответ GET /vocal/melodies/{id}: { id, name, bpm, tol, notes: [{ midi, start, dur }] } (доли)
+export function melodyItem(melody) {
+  const lvl = melodyToLevel(melody);
+  const bpm = clampBpm(lvl.bpm);
+  const { events, trimmed } = trimEvents(lvl.events.map((e) => ({ ...e, scored: true })), bpm);
+  return { key: `melody:${melody.id}`, name: melody.name, bpm, tol: lvl.tol, events, trimmed };
+}
+
+export const itemFits = (item, range) => item.events.length >= MUSIC_MIN_NOTES && fitTonics(spanOf(item.events), range).length > 0;
+
+// ---------- выбор мелодии на сегодня ----------
+// melodies — список из /bootstrap (без нот): [{ id, name, note_count, ... }]; recent — ключи недавних мелодий;
+// avoid — дескриптор, который не предлагать («Другое»). Своя мелодия и старый уровень чередуются примерно поровну.
+// Подходит ли своя мелодия под диапазон, видно только после загрузки нот — это проверяет MusicRunner (и берёт запасной уровень).
+export function pickMusic({ range, rng = Math.random, melodies = [], recent = [], avoid = null }) {
+  const levelDesc = (ids) => ids.map((id) => LEVELS.find((l) => l.id === id)).filter(Boolean)
+    .filter((l) => itemFits(levelItem(l), range)).map((l) => ({ kind: 'level', levelId: l.id, name: l.name }));
+  const own = melodies.filter((m) => (m.note_count || 0) >= MUSIC_MIN_NOTES)
+    .map((m) => ({ kind: 'melody', melodyId: m.id, name: m.name }));
+  const lv = levelDesc(MUSIC_LEVEL_IDS);
+  const notAvoided = (list) => (avoid ? list.filter((d) => keyOf(d) !== keyOf(avoid)) : list);
+  const fresh = (list) => notAvoided(list).filter((d) => !recent.includes(keyOf(d)));
+  const wantOwn = own.length > 0 && rng() < 0.5;
+  const tiers = wantOwn
+    ? [fresh(own), fresh(lv), notAvoided(own), notAvoided(lv)]
+    : [fresh(lv), fresh(own), notAvoided(lv), notAvoided(own)];
+  for (const t of tiers) if (t.length) return t[Math.min(t.length - 1, Math.floor(rng() * t.length))];
+  const fb = notAvoided(levelDesc(MUSIC_FALLBACK_IDS));
+  return fb.length ? fb[Math.min(fb.length - 1, Math.floor(rng() * fb.length))] : null;
+}
+
+// Блок плана (то, что лежит в plan.blocks): не знает нот своей мелодии — их подгружает MusicRunner
+export function musicBlock(desc, est) {
+  return {
+    skillId: 'M:music', track: 'M', family: 'music', kind: 'music', modality: 'sing', stage: 2, role: 'music',
+    title: `Мелодия «${desc.name}»`, est, music: desc,
+  };
+}
+
+// ---------- упражнение ----------
+// ctx: { range, rng, fixedTonic, avoid }. Все попытки блока — в одной тональности (fixedTonic).
+export function musicExercise(item, stage, ctx = {}) {
+  const c = { rng: Math.random, range: { lo: 43, hi: 64 }, ...ctx };
+  const events = item.events.map((e) => ({ ...e, scored: true }));
+  const span = spanOf(events);
+  const tonic = tonicFor(span, c);
+  if (tonic == null) return null;
+  const labels = events.length <= 16 ? events.map((e) => DEG_LABEL[((e.semi % 12) + 12) % 12]).join(' ') : '';
+  return mkEx(null, {
+    tonic, events, bpm: item.bpm, span, cueBeats: 2, drone: 0, preview: stage >= 3,
+    prompt: `«${item.name}», тоника ${noteName(tonic)}`, sub: labels,
+  });
+}
+
+// Сколько попыток уложить в ~2.5 минуты: считаем по настоящим планам попыток (planAttempt) на стадиях блока
+export function musicAttempts(item, range) {
+  let total = 0, n = 0;
+  for (let i = 0; i < MUSIC_MAX_ATTEMPTS; i++) {
+    const st = MUSIC_STAGES[i];
+    const ex = musicExercise(item, st, { range, rng: () => 0.5 });
+    if (!ex) break;
+    const sec = planAttempt(ex, st, { firstAttempt: i === 0, calibrate: i === 0 }).end + MUSIC_OVERHEAD_SEC;
+    if (n >= MUSIC_MIN_ATTEMPTS && total + sec > MUSIC_TARGET_SEC + 20) break;
+    total += sec; n += 1;
+    if (n >= MUSIC_MIN_ATTEMPTS && total >= MUSIC_TARGET_SEC - 25) break;
+  }
+  return { attempts: Math.max(1, n), seconds: Math.round(total) };
+}

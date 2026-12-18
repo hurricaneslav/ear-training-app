@@ -92,4 +92,34 @@ test('голос не услышан: мало распознанных секу
   assert.ok(voicedSeconds(gen(0, 10, () => ({ midi: 55 })), 2, 6) > 3.5);
 });
 
+// ---------- устойчивый отрезок голоса внутри ноты ----------
+test('устойчивый отрезок: «подъезд» к ноте снизу не мешает — оценивается установившаяся часть', () => {
+  const note = [{ midi: 60, start: 0, end: 0.6, dur: 0.6, scored: true }];
+  // 0.25 с голос скользит с 58.2 до 60, остальное — ровно на ноте
+  const fr = gen(0, 0.6, (t) => ({ midi: t < 0.25 ? 58.2 + (t / 0.25) * 1.8 : 60.05, rms: 0.1 }));
+  assert.equal(evalNotes(fr, note, 35, 'exact').r, 1);
+});
+
+test('устойчивый отрезок: короткая нота 0.5 с оценивается по своему звуку, а не по остатку после пропуска 0.25 с', () => {
+  const note = [{ midi: 64, start: 0, end: 0.5, dur: 0.5, scored: true }];
+  const fr = gen(0, 0.5, (t) => ({ midi: t < 0.15 ? 63 : 64, rms: 0.1 })); // 0.15 с на полутон ниже, затем ровно
+  assert.equal(evalNotes(fr, note, 35, 'exact').r, 1);
+});
+
+test('устойчивый отрезок: «размазанная» нота без устойчивого места — не засчитывается; ровная, но неверная — промах', () => {
+  const note = [{ midi: 60, start: 0, end: 1, dur: 1, scored: true }];
+  const glide = gen(0, 1, (t) => ({ midi: 58 + t * 4, rms: 0.1 })); // непрерывный глиссандо на 4 полутона за секунду
+  const r1 = evalNotes(glide, note, 35, 'exact');
+  assert.equal(r1.r, 0); assert.equal(r1.results[0].status, 'none');
+  const wrong = gen(0, 1, () => ({ midi: 60.9, rms: 0.1 })); // стабильно на 90¢ выше
+  assert.equal(evalNotes(wrong, note, 35, 'exact').results[0].status, 'miss');
+});
+
+test('устойчивый отрезок: берём самый длинный отрезок, а не случайно удачный', () => {
+  const note = [{ midi: 60, start: 0, end: 1, dur: 1, scored: true }];
+  // 0.15 с точно на ноте, затем 0.8 с на 60¢ выше → итог по длинному отрезку («close»), а не «hit»
+  const fr = gen(0, 1, (t) => ({ midi: t < 0.15 ? 60 : 60.6, rms: 0.1 }));
+  assert.equal(evalNotes(fr, note, 35, 'exact').results[0].status, 'close');
+});
+
 console.log(`\n${n} тестов прошло`);

@@ -17,11 +17,13 @@ const GREEN = '#22c55e', YELLOW = '#eab308', RED = '#ef4444', BLUE = '#2f7bff';
 const NAT = new Set([0, 2, 4, 5, 7, 9, 11]);
 
 // Блок пения: несколько попыток одного навыка. Что звучит и что видно — по стадии (см. trainer/singPlan.js).
-export default function SingRunner({ block, states, range, onDone, onSkip, onRangeUpdate }) {
-  const def = SKILL_BY_ID[block.skillId];
-  const stage = block.stage;
-  const total = (def.family === 'motor' && ATTEMPTS[def.params.kind]) || 5;
-  const instrument = INSTRUMENTS[INSTR_KEYS[(block.skillId.length + new Date().getMinutes()) % INSTR_KEYS.length]];
+// Для музыкального блока (MusicRunner) навыка нет: упражнение строит makeExercise(stage, ctx), стадия меняется от попытки
+// к попытке (stages[i]), число попыток задаёт attempts.
+export default function SingRunner({ block, states, range, onDone, onSkip, onRangeUpdate, makeExercise = null, stages = null, attempts = null }) {
+  const def = block.skillId ? SKILL_BY_ID[block.skillId] : null;
+  const stageAt = (i) => (stages ? stages[Math.min(i, stages.length - 1)] : block.stage);
+  const total = attempts || (def && def.family === 'motor' && ATTEMPTS[def.params.kind]) || 5;
+  const instrument = INSTRUMENTS[INSTR_KEYS[((block.skillId || 'music').length + new Date().getMinutes()) % INSTR_KEYS.length]];
 
   const [idx, setIdx] = useState(0);
   const [phase, setPhase] = useState('ready'); // ready | listen | sing | result
@@ -47,7 +49,9 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
   if (!micRef.current) micRef.current = new MicTracker();
 
   const newExercise = (i = 0) => {
-    const e = singExercise(def, stage, { range, states, rng: Math.random, fixedTonic: stage >= 5 ? fixedTonicRef.current : null, avoid: prevTonicRef.current != null ? [prevTonicRef.current] : [] });
+    const stage = stageAt(i);
+    const ctx = { range, states, rng: Math.random, fixedTonic: stage >= 5 ? fixedTonicRef.current : null, avoid: prevTonicRef.current != null ? [prevTonicRef.current] : [] };
+    const e = makeExercise ? makeExercise(stage, ctx) : singExercise(def, stage, ctx);
     if (e && stage >= 5 && fixedTonicRef.current == null) fixedTonicRef.current = e.tonic;
     exRef.current = e; setEx(e); setGen(true);
     planRef.current = e ? planAttempt(e, stage, { firstAttempt: i === 0, calibrate: !calibratedRef.current, tonicChanged: prevTonicRef.current != null && prevTonicRef.current !== e.tonic }) : null;
@@ -221,7 +225,7 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
     if (idx + 1 >= total) {
       const rs = resultsRef.current;
       const mean = rs.reduce((a, b) => a + b, 0) / Math.max(1, rs.length);
-      onDone([{ skillId: block.skillId, results: rs }], { text: `Прошлый блок: ${Math.round(mean * 100)}%` });
+      onDone([{ skillId: block.skillId, results: rs }], { text: `${block.kind === 'music' ? 'Музыкальный блок' : 'Прошлый блок'}: ${Math.round(mean * 100)}%` });
       return;
     }
     newExercise(idx + 1); // следующее упражнение готово сразу: подсказка и цель не отстают от кнопки «Спеть»
@@ -238,6 +242,7 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
     );
   }
   const plan = planRef.current;
+  const stage = stageAt(idx);
   const feedback = () => {
     if (!res) return null;
     if (res.noVoice) return 'Не услышал твой голос — эта попытка не засчитана.';

@@ -8,6 +8,8 @@ import {
   MODES, MODE_ORDER, EXTRA_SCALES, CHORDS, ROMAN,
 } from './theory.js';
 
+// «Освоен» = стадия ≥ readyStage (по умолчанию 3) и mastery ≥ этого порога (общий для engine.js и гейта септаккордов)
+export const READY_MASTERY = 0.7;
 export const TRACK_NAME = {
   A: 'Интервалы', B: 'Ступени и лады', C: 'Аккорды', D: 'Фразы', E: 'Гармония', F: 'Голос: моторика',
 };
@@ -58,6 +60,10 @@ const modeReq = {
 }));
 
 // ---------- C. Аккорды ----------
+// Септаккорды открываются только после освоения СТУПЕНЕЙ и ФРАЗ (стадия ≥ 3 и mastery ≥ 0.7, то есть isReady):
+// все семь ступеней мажора и эхо-фраза из 5 нот в мажоре (она сама требует фразы из 3 и 4 нот). Пока голос не
+// держит ступени и короткие фразы, четырёхзвучные аккорды превращаются в зубрёжку, а не в пение.
+export const SEVENTH_GATE = [...DEGREE_ORDER.map((d) => `B:degree:${d}:major`), 'D:echo:len5:major'];
 const chordReq = {
   'maj:root': ['A:interval:M3:up', 'A:interval:P5:up'],
   'min:root': ['A:interval:m3:up', 'C:chord:maj:root'],
@@ -65,8 +71,8 @@ const chordReq = {
   'min:inv': ['C:chord:min:root', 'C:chord:maj:inv'],
   'dim:root': ['C:chord:min:inv'],
   'aug:root': ['C:chord:maj:inv', 'A:interval:M3:up'],
-  'maj7:root': ['C:chord:maj:inv', 'B:degree:7:major'],
-  'dom7:root': ['C:chord:maj:inv', 'B:degree:b7:chrom'],
+  'maj7:root': ['C:chord:maj:inv', ...SEVENTH_GATE],
+  'dom7:root': ['C:chord:maj:inv', 'B:degree:b7:chrom', ...SEVENTH_GATE],
   'm7:root': ['C:chord:min:inv', 'C:chord:dom7:root'],
   'm7b5:root': ['C:chord:m7:root', 'C:chord:dim:root'],
   'dim7:root': ['C:chord:m7b5:root'],
@@ -143,8 +149,29 @@ eAdd('voice2:sixth', 'Второй голос: секста над мелоди�
   id: `F:${k}`, track: 'F', family: 'motor', params: { kind: k }, title, requires: req,
 }));
 
+// ---------- гейт септаккордов ----------
+// «Закрыто гейтом» = сам септаккорд (в т.ч. обращения и аккорды по ступеням) и всё, что от него зависит
+// (септима/нона/13 над басом, ii–V–I, гайд-тоны, блюз). Такие навыки не попадают в план, пока гейт не открыт —
+// даже если они уже были открыты по прежним правилам (прогресс при этом сохраняется).
+const SEVENTH_TYPES = ['maj7', 'dom7', 'm7', 'm7b5', 'dim7'];
+const isSeventh = (d) => (d.family === 'chord' && SEVENTH_TYPES.includes(d.params.type)) || (d.family === 'chordDeg' && d.params.size === 4);
+{
+  const gated = new Set();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const d of SKILLS) {
+      if (!gated.has(d.id) && (isSeventh(d) || d.requires.some((r) => gated.has(r)))) { gated.add(d.id); changed = true; }
+    }
+  }
+  SKILLS.forEach((d) => { d.gated = gated.has(d.id); });
+}
+
 // ---------- служебное ----------
 export const SKILL_BY_ID = Object.fromEntries(SKILLS.map((s) => [s.id, s]));
+// Гейт открыт, когда ВСЕ навыки SEVENTH_GATE освоены (стадия ≥ 3 и mastery ≥ READY_MASTERY)
+export const isMastered = (sk, def) => !!sk && sk.unlocked && sk.stage >= def.readyStage && sk.mastery >= READY_MASTERY;
+export const gateOpen = (states) => SEVENTH_GATE.every((id) => isMastered(states && states[id], SKILL_BY_ID[id]));
+export const gateMissing = (states) => SEVENTH_GATE.map((id) => SKILL_BY_ID[id]).filter((d) => !isMastered(states && states[d.id], d));
 export const hasHear = (def) => def.modalities.includes('hear');
 export const hasSing = (def) => def.modalities.includes('sing');
 export { ROMAN, DEGREES };

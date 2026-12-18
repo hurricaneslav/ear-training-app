@@ -4,7 +4,9 @@ import { SKILLS, SKILL_BY_ID } from './skills.js';
 import {
   addDays, diffDays, newState, initialStates, refreshUnlocks, applyResults, applyBlock, buildPlan, nextBlocks,
   buildControlPlan, replaceBlock, seedStates, isReady, toApi, fromApi, modalitiesFor,
+  CFG, pickTrack, emptyLedger, decayLedger, addToLedger, minutesByTrack, rngFromSeed,
 } from './engine.js';
+import { SEVENTH_GATE } from './skills.js';
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log('ok  ' + name); };
@@ -122,6 +124,7 @@ function richStates() {
   return st;
 }
 const plan = (o = {}) => buildPlan({ states: richStates(), today: TODAY, range: RANGE, mic: true, ...o });
+const skillBlocks = (p) => p.blocks.filter((b) => b.role !== 'music'); // без музыкального блока (он не навык)
 
 test('новичок: план из 3 навыков, каждый не больше двух раз; разминка — моторика (F)', () => {
   const p = buildPlan({ states: initialStates(), today: TODAY, range: RANGE });
@@ -133,9 +136,9 @@ test('новичок: план из 3 навыков, каждый не боль
 
 test('опытный: 6 блоков в порядке слотов, навыки не повторяются, ~15 минут', () => {
   const p = plan();
-  assert.deepEqual(p.blocks.map((b) => b.role), ['warmup', 'main', 'main', 'main', 'weak', 'final']);
-  assert.equal(new Set(p.blocks.map((b) => b.skillId)).size, 6);
-  assert.ok(p.minutes >= 12 && p.minutes <= 20, 'минут: ' + p.minutes);
+  assert.deepEqual(p.blocks.map((b) => b.role), ['warmup', 'main', 'main', 'main', 'weak', 'final', 'music']);
+  assert.equal(new Set(skillBlocks(p).map((b) => b.skillId)).size, 6);
+  assert.ok(p.minutes >= 12 && p.minutes <= 22, 'минут: ' + p.minutes);
   const firstMain = p.blocks.find((b) => b.role === 'main');
   assert.ok(richStates()[firstMain.skillId].attempts > 0, 'первый основной блок — уже начатый навык');
   console.log('      план:', p.blocks.map((b) => `${b.role}:${b.skillId}/${b.modality}@${b.stage}`).join(' | '));
@@ -143,26 +146,28 @@ test('опытный: 6 блоков в порядке слотов, навык�
 
 test('способы ответа в плане чередуются, где навык позволяет', () => {
   const p = plan();
-  const flips = p.blocks.filter((b, i) => i && b.modality !== p.blocks[i - 1].modality).length;
-  assert.ok(flips >= 2, 'слух и пение должны чередоваться: ' + p.blocks.map((b) => b.modality[0]).join(''));
+  const sb = skillBlocks(p);
+  const flips = sb.filter((b, i) => i && b.modality !== sb[i - 1].modality).length;
+  assert.ok(flips >= 2, 'слух и пение должны чередоваться: ' + sb.map((b) => b.modality[0]).join(''));
 });
 
 test('без микрофона: только слух, моторика и фразы исключены', () => {
   const p = plan({ mic: false });
   assert.ok(p.blocks.length > 0);
+  assert.ok(!p.blocks.some((b) => b.role === 'music'), 'музыкальный блок — это пение: без микрофона его нет');
   p.blocks.forEach((b) => { assert.equal(b.modality, 'hear'); assert.ok(!['D', 'E', 'F'].includes(b.track)); });
 });
 
 test('длительность: 10 минут — 4 блока, 20 минут — 7 блоков; повторов навыка в одном плане нет', () => {
   const p10 = plan({ length: 10 }), p20 = plan({ length: 20 });
-  assert.equal(p10.blocks.length, 4); assert.equal(p20.blocks.length, 7);
-  assert.ok(p10.minutes <= 12 && p20.minutes >= 15 && p20.minutes > p10.minutes + 5, `${p10.minutes} / ${p20.minutes}`);
-  assert.equal(new Set(p20.blocks.map((b) => b.skillId)).size, 7);
+  assert.equal(skillBlocks(p10).length, 4); assert.equal(skillBlocks(p20).length, 7);
+  assert.ok(p10.minutes <= 15 && p20.minutes >= 15 && p20.minutes > p10.minutes + 5, `${p10.minutes} / ${p20.minutes}`);
+  assert.equal(new Set(skillBlocks(p20).map((b) => b.skillId)).size, 7);
 });
 
 test('план детерминирован по дню; минимум = разминка + слабое место', () => {
   assert.deepEqual(plan(), plan());
-  assert.deepEqual(plan({ mode: 'minimum' }).blocks.map((x) => x.role), ['warmup', 'weak']);
+  assert.deepEqual(plan({ mode: 'minimum' }).blocks.map((x) => x.role), ['warmup', 'weak']); // в «минимуме» музыкального блока нет
 });
 
 test('освоенное не в срок не берём; навык со сменой стадии сегодня сегодня не повторяем', () => {
@@ -187,6 +192,7 @@ test('замена блока: новый навык не из плана', () =
   const q = replaceBlock({ states: st, today: TODAY, plan: p, index: 2, range: RANGE });
   assert.notEqual(q.blocks[2].skillId, p.blocks[2].skillId);
   assert.equal(new Set(q.blocks.map((b) => b.skillId)).size, q.blocks.length);
+  assert.equal(q.blocks[2].track, p.blocks[2].track, 'замена остаётся в том же треке — квота плана не ломается');
 });
 
 // ---------- продолжение ----------
@@ -235,6 +241,149 @@ test('первичное заполнение из старого прогрес
   assert.ok(s['A:interval:P5:up'].unlocked && s['A:interval:P5:up'].attempts === 3);
   assert.equal(s['B:degree:5:major'].stage, 2);
   assert.equal(s['C:chord:maj:root'].stage, 2);
+});
+
+// ---------- гейт септаккордов ----------
+const withGate = (open) => {
+  const st = initialStates();
+  SEVENTH_GATE.forEach((id) => { st[id] = { ...newState(id, true), stage: open ? 3 : 2, mastery: 0.85, attempts: 30, due: addDays(TODAY, -1) }; });
+  // септаккорды и всё, что от них зависит, «уже открыты» (как при прогрессе по прежним правилам)
+  SKILLS.filter((d) => d.gated).forEach((d) => { st[d.id] = { ...newState(d.id, true), stage: 2, mastery: 0.5, attempts: 5, due: TODAY }; });
+  return st;
+};
+const planIds = (st, len = 20) => {
+  const ids = new Set();
+  for (let d = 0; d < 6; d++) {
+    const day = addDays(TODAY, d);
+    buildPlan({ states: st, today: day, range: { lo: 40, hi: 72 }, length: len, music: false }).blocks.forEach((b) => ids.add(b.skillId));
+    nextBlocks({ states: st, today: day, count: 6, range: { lo: 40, hi: 72 } }).forEach((b) => ids.add(b.skillId));
+  }
+  return ids;
+};
+
+test('септаккорды: пока ступени или фразы не на стадии ≥3 — не попадают ни в план, ни в продолжение, даже если уже были открыты', () => {
+  const ids = planIds(withGate(false));
+  assert.ok(![...ids].some((id) => SKILL_BY_ID[id].gated), 'в плане оказался закрытый гейтом навык: ' + [...ids].filter((id) => SKILL_BY_ID[id].gated));
+});
+
+test('септаккорды: когда все ступени мажора и фраза из 5 нот освоены (стадия ≥3), они появляются', () => {
+  const ids = planIds(withGate(true));
+  assert.ok([...ids].some((id) => SKILL_BY_ID[id].gated), 'после открытия гейта септаккорды так и не попали в план');
+});
+
+test('септаккорды не открываются сами: без гейта refreshUnlocks их не трогает; с гейтом — открывает', () => {
+  const st = initialStates();
+  const base = (id, o) => ({ ...newState(id, true), stage: 3, mastery: 0.85, attempts: 20, ...o });
+  ['C:chord:maj:inv', 'B:degree:b7:chrom', 'C:chord:maj:root'].forEach((id) => { st[id] = base(id); });
+  SEVENTH_GATE.filter((id) => id !== 'D:echo:len5:major').forEach((id) => { st[id] = base(id); });
+  assert.ok(!refreshUnlocks(st).states['C:chord:dom7:root']?.unlocked, 'нет фразы — септаккорд закрыт');
+  st['D:echo:len5:major'] = base('D:echo:len5:major', { stage: 2 });
+  assert.ok(!refreshUnlocks(st).states['C:chord:dom7:root']?.unlocked, 'фраза на стадии 2 — закрыт');
+  st['D:echo:len5:major'] = base('D:echo:len5:major');
+  assert.ok(refreshUnlocks(st).states['C:chord:dom7:root'].unlocked, 'всё освоено — открылся');
+});
+
+const TRACKS_SUM = (t) => ['A', 'B', 'C', 'D', 'E', 'F'].reduce((a, k) => a + t[k], 0);
+// ---------- квоты по трекам ----------
+// «Всё открыто»: в каждом треке много навыков на разных стадиях — проверяем, что план делится по квотам
+function allOpen(seed = 1) {
+  const rng = rngFromSeed('allopen' + seed);
+  const st = {};
+  SKILLS.forEach((d) => {
+    const lvl = Math.floor(rng() * 4);
+    st[d.id] = { ...newState(d.id, true), stage: 1 + lvl, mastery: 0.3 + rng() * 0.6, attempts: 5 + Math.floor(rng() * 30), box: 1 + lvl, due: addDays(TODAY, -Math.floor(rng() * 3)) };
+  });
+  return st;
+}
+
+test('квоты: pickTrack при пустой памяти раздаёт слоты строго пропорционально квотам', () => {
+  const avail = { A: 99, B: 99, C: 99, D: 99, E: 99, F: 99 };
+  const base = emptyLedger(), cnt = {};
+  const rng = rngFromSeed('q');
+  for (let i = 0; i < 100; i++) { const t = pickTrack(avail, base, rng); cnt[t] = (cnt[t] || 0) + 1; base[t] += 2.5; }
+  Object.entries(CFG.TRACK_QUOTA).forEach(([t, q]) => assert.ok(Math.abs(cnt[t] - q * 100) <= 2, `${t}: ${cnt[t]} вместо ${q * 100}`));
+});
+
+test('квоты: сумма квот = 1, и именно такие, как заказано', () => {
+  assert.deepEqual(CFG.TRACK_QUOTA, { B: 0.30, D: 0.25, A: 0.20, F: 0.10, C: 0.10, E: 0.05 });
+  assert.ok(Math.abs(Object.values(CFG.TRACK_QUOTA).reduce((a, b) => a + b, 0) - 1) < 1e-9);
+});
+
+test('квоты: недоступный трек не получает слотов, его доля уходит остальным', () => {
+  const avail = { A: 99, B: 99, F: 99, C: 0, D: 0, E: 0 };
+  const base = emptyLedger(), cnt = {};
+  const rng = rngFromSeed('q2');
+  for (let i = 0; i < 60; i++) { const t = pickTrack(avail, base, rng); cnt[t] = (cnt[t] || 0) + 1; base[t] += 2.5; }
+  assert.ok(!cnt.C && !cnt.D && !cnt.E);
+  assert.ok(Math.abs(cnt.B / 60 - 0.5) < 0.04 && Math.abs(cnt.A / 60 - 1 / 3) < 0.04 && Math.abs(cnt.F / 60 - 1 / 6) < 0.04, JSON.stringify(cnt));
+});
+
+test('квоты: «память» времени вытесняет перекос — трек, которому не хватало, получает слот', () => {
+  const avail = { A: 9, B: 9, C: 9, D: 9, E: 9, F: 9 };
+  const base = { A: 40, B: 0, C: 0, D: 0, E: 0, F: 0 }; // всё время ушло на интервалы
+  assert.notEqual(pickTrack(avail, base, rngFromSeed('q3')), 'A');
+  const d = decayLedger({ ...emptyLedger(), A: 100 }, 7);
+  assert.ok(d.A < 35 && d.A > 25, 'за неделю вес падает примерно втрое: ' + d.A);
+  assert.equal(addToLedger(emptyLedger(), 'B', 3).B, 3);
+  assert.equal(addToLedger(emptyLedger(), 'M', 3).M, undefined, 'музыкальный блок в квоты треков не входит');
+});
+
+test('квоты: недельная картина на «всё открыто» — доли времени по трекам близки к заказанным (±6 п.п.)', () => {
+  const st = allOpen(1);
+  let ledger = emptyLedger();
+  const tot = { ...emptyLedger(), M: 0 };
+  for (let d = 0; d < 28; d++) {
+    const day = addDays(TODAY, d);
+    ledger = decayLedger(ledger, d ? 1 : 0);
+    const p = buildPlan({ states: st, today: day, range: { lo: 40, hi: 72 }, length: 15, ledger });
+    p.blocks.forEach((b) => { if (b.track !== 'M') ledger = addToLedger(ledger, b.track, b.est); });
+    const m = minutesByTrack(p.blocks);
+    Object.keys(m).forEach((t) => { tot[t] += m[t]; });
+  }
+  const sum = TRACKS_SUM(tot);
+  Object.entries(CFG.TRACK_QUOTA).forEach(([t, q]) => {
+    const share = tot[t] / sum;
+    assert.ok(Math.abs(share - q) <= 0.06, `${t}: ${(share * 100).toFixed(1)}% вместо ${q * 100}%`);
+  });
+});
+
+// ---------- музыкальный блок ----------
+test('музыкальный блок: последний в полной тренировке; в «минимуме», «контроле» и без микрофона его нет', () => {
+  const p = plan();
+  const last = p.blocks[p.blocks.length - 1];
+  assert.equal(last.role, 'music'); assert.equal(last.kind, 'music'); assert.equal(last.modality, 'sing');
+  assert.ok(last.est >= 2 && last.est <= 3);
+  assert.equal(p.blocks.filter((b) => b.role === 'music').length, 1);
+  assert.ok(!plan({ mode: 'minimum' }).blocks.some((b) => b.role === 'music'));
+  assert.ok(!plan({ mic: false }).blocks.some((b) => b.role === 'music'));
+  assert.ok(!plan({ music: false }).blocks.some((b) => b.role === 'music'));
+  assert.ok(!buildControlPlan({ states: richStates(), today: TODAY, range: RANGE }).blocks.some((b) => b.role === 'music'));
+});
+
+test('музыкальный блок: свои мелодии и встроенные уровни чередуются, недавние не повторяются, «Другое» даёт другую', () => {
+  const melodies = [{ id: 7, name: 'Моя', note_count: 9 }, { id: 8, name: 'Вторая', note_count: 12 }];
+  const kinds = new Set();
+  for (let d = 0; d < 30; d++) kinds.add(buildPlan({ states: richStates(), today: addDays(TODAY, d), range: RANGE, music: { melodies, recent: [] } }).blocks.at(-1).music.kind);
+  assert.deepEqual([...kinds].sort(), ['level', 'melody']);
+  const p = plan({ music: { melodies: [], recent: ['level:8', 'level:9', 'level:11'] } });
+  assert.equal(p.blocks.at(-1).music.levelId, 13, 'недавние три исключены');
+  const q = replaceBlock({ states: richStates(), today: TODAY, plan: p, index: p.blocks.length - 1, range: RANGE, music: { melodies: [], recent: [] } });
+  assert.notEqual(q.blocks.at(-1).music.levelId, p.blocks.at(-1).music.levelId);
+  assert.equal(q.blocks.length, p.blocks.length);
+});
+
+test('музыкальный блок: мелодия всегда помещается в диапазон голоса (в том числе узкий)', () => {
+  for (const r of [{ lo: 45, hi: 57 }, { lo: 43, hi: 64 }, { lo: 55, hi: 79 }]) {
+    const b = buildPlan({ states: richStates(), today: TODAY, range: r }).blocks.at(-1);
+    assert.equal(b.role, 'music');
+  }
+});
+
+test('продолжение по квотам: треки не повторяются подряд, и при перекосе памяти выбирается обделённый трек', () => {
+  const st = allOpen(2);
+  const more = nextBlocks({ states: st, today: TODAY, count: 6, range: { lo: 40, hi: 72 }, ledger: { A: 60, B: 0, C: 0, D: 0, E: 0, F: 0 } });
+  more.forEach((b, i) => { if (i) assert.notEqual(b.track, more[i - 1].track); });
+  assert.notEqual(more[0].track, 'A');
 });
 
 console.log(`\n${n} тестов прошло`);
