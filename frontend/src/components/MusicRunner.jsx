@@ -3,9 +3,10 @@ import SingRunner from './SingRunner.jsx';
 import { api } from '../api.js';
 import { LEVELS } from '../vocal/levels.js';
 import {
-  levelItem, melodyItem, itemFits, pickMusic, musicExercise, musicAttempts, MUSIC_STAGES,
+  levelItem, melodyItem, libraryItem, itemFits, pickMusic, musicExercise, musicAttempts, MUSIC_STAGES,
 } from '../trainer/music.js';
 import { pushMusicRecent } from '../trainer/store.js';
+import { libraryEntryById } from '../vocal/library.js';
 
 const melodyCache = new Map(); // ноты уже открытых мелодий — запрашиваем один раз за запуск приложения
 
@@ -22,6 +23,7 @@ export default function MusicRunner({ block, range, onDone, onSkip }) {
       let item = null, note = '';
       try {
         if (desc.kind === 'level') item = levelItem(LEVELS.find((l) => l.id === desc.levelId));
+        else if (desc.kind === 'library') item = libraryItem(libraryEntryById(desc.libId));
         else {
           let m = melodyCache.get(desc.melodyId);
           if (!m) { m = await api.getMelody(desc.melodyId); melodyCache.set(desc.melodyId, m); }
@@ -31,8 +33,8 @@ export default function MusicRunner({ block, range, onDone, onSkip }) {
       } catch (e) { note = 'Не удалось загрузить твою мелодию — взял другую.'; }
       if (!item) { // запасной вариант: мелодия из встроенных уровней, которая влезает в диапазон
         const alt = pickMusic({ range, melodies: [], avoid: desc });
-        const lvl = alt && LEVELS.find((l) => l.id === alt.levelId);
-        if (lvl) item = levelItem(lvl);
+        if (alt && alt.kind === 'level') item = levelItem(LEVELS.find((l) => l.id === alt.levelId));
+        else if (alt && alt.kind === 'library') item = libraryItem(libraryEntryById(alt.libId));
       }
       if (!alive) return;
       if (!item) { setState({ phase: 'error' }); return; }

@@ -8,6 +8,7 @@
 // чтобы ВСЕ ноты лежали в комфортном диапазоне голоса (range.js); в одной тональности — все попытки блока.
 import { LEVELS } from '../vocal/levels.js';
 import { melodyToLevel } from '../vocal/melody.js';
+import { LIBRARY } from '../vocal/library.js';
 import { mkEx, spanOf, tonicFor } from './material.js';
 import { fitTonics } from './range.js';
 import { noteName, DEG_LABEL } from './theory.js';
@@ -16,7 +17,8 @@ import { planAttempt } from './singPlan.js';
 export const MUSIC_LEVEL_IDS = [8, 9, 11, 13];   // «Мелодия I», «Минорная мелодия», «Мелодия II», «Мелодия III»
 export const MUSIC_FALLBACK_IDS = [0, 3];        // если ни одна мелодия не влезает в узкий диапазон: «Разминка», «Арпеджио»
 export const MUSIC_MIN_NOTES = 3;
-export const MUSIC_MAX_SEC = 20;                 // мелодия длиннее — берём её начало
+export const MUSIC_MAX_SEC = 20;                 // своя мелодия длиннее — берём её начало
+export const MUSIC_LIB_MAX_SEC = 24;             // из библиотеки — только мелодии, которые целиком короче (иначе блок оборвался бы посреди песни)
 export const MUSIC_TARGET_SEC = 150;             // цель по времени блока: ~2.5 минуты
 export const MUSIC_MIN_ATTEMPTS = 3;
 export const MUSIC_MAX_ATTEMPTS = 5;
@@ -25,7 +27,7 @@ export const MUSIC_OVERHEAD_SEC = 6;             // тап «Спеть», чт�
 export const MUSIC_STAGES = [1, 2, 3, 3, 3];
 export const MUSIC_BPM = { min: 50, max: 96 };
 
-const keyOf = (d) => (d.kind === 'level' ? `level:${d.levelId}` : `melody:${d.melodyId}`);
+const keyOf = (d) => (d.kind === 'level' ? `level:${d.levelId}` : d.kind === 'library' ? `lib:${d.libId}` : `melody:${d.melodyId}`);
 export const musicKey = keyOf;
 
 // ---------- мелодия → единый вид { key, name, bpm, tol, events } ----------
@@ -41,6 +43,15 @@ export function levelItem(level) {
   });
   return { key: `level:${level.id}`, name: level.name, bpm: clampBpm(level.bpm), tol: level.tol, events, trimmed: false };
 }
+
+// Мелодия из библиотеки (vocal/library.js) — уже в событиях {semi,start,beats}
+export function libraryItem(entry) {
+  return {
+    key: `lib:${entry.id}`, name: entry.name, bpm: clampBpm(entry.bpm), tol: entry.tol,
+    events: entry.events.map((e) => ({ ...e, scored: true })), trimmed: false,
+  };
+}
+const libSeconds = (e) => (e.totalBeats - e.leadBeats) * (60 / clampBpm(e.bpm));
 
 // Оставляет начало мелодии не длиннее maxSec (по границе ноты)
 export function trimEvents(events, bpm, maxSec = MUSIC_MAX_SEC) {
@@ -61,20 +72,30 @@ export const itemFits = (item, range) => item.events.length >= MUSIC_MIN_NOTES &
 
 // ---------- выбор мелодии на сегодня ----------
 // melodies — список из /bootstrap (без нот): [{ id, name, note_count, ... }]; recent — ключи недавних мелодий;
-// avoid — дескриптор, который не предлагать («Другое»). Своя мелодия и старый уровень чередуются примерно поровну.
+// avoid — дескриптор, который не предлагать («Другое»). Источники: свои мелодии, библиотека (vocal/library.js, короткие), 4 старых мелодических уровня.
 // Подходит ли своя мелодия под диапазон, видно только после загрузки нот — это проверяет MusicRunner (и берёт запасной уровень).
 export function pickMusic({ range, rng = Math.random, melodies = [], recent = [], avoid = null }) {
   const levelDesc = (ids) => ids.map((id) => LEVELS.find((l) => l.id === id)).filter(Boolean)
     .filter((l) => itemFits(levelItem(l), range)).map((l) => ({ kind: 'level', levelId: l.id, name: l.name }));
   const own = melodies.filter((m) => (m.note_count || 0) >= MUSIC_MIN_NOTES)
     .map((m) => ({ kind: 'melody', melodyId: m.id, name: m.name }));
+  const lib = LIBRARY.filter((e) => libSeconds(e) <= MUSIC_LIB_MAX_SEC && itemFits(libraryItem(e), range))
+    .map((e) => ({ kind: 'library', libId: e.id, name: e.name }));
   const lv = levelDesc(MUSIC_LEVEL_IDS);
   const notAvoided = (list) => (avoid ? list.filter((d) => keyOf(d) !== keyOf(avoid)) : list);
   const fresh = (list) => notAvoided(list).filter((d) => !recent.includes(keyOf(d)));
-  const wantOwn = own.length > 0 && rng() < 0.5;
-  const tiers = wantOwn
-    ? [fresh(own), fresh(lv), notAvoided(own), notAvoided(lv)]
-    : [fresh(lv), fresh(own), notAvoided(lv), notAvoided(own)];
+  // Сначала выбираем «откуда»: свои мелодии — если они есть, библиотека — основной источник, старые уровни — реже всех
+  const pools = [
+    { list: own, w: 0.40 }, { list: lib, w: own.length ? 0.40 : 0.65 }, { list: lv, w: own.length ? 0.20 : 0.35 },
+  ].filter((p) => p.list.length);
+  if (!pools.length) { // ничего не помещается: запасные уровни, а если и они не лезут — блока нет
+    const fb = notAvoided(levelDesc(MUSIC_FALLBACK_IDS));
+    return fb.length ? fb[Math.min(fb.length - 1, Math.floor(rng() * fb.length))] : null;
+  }
+  let r = rng() * pools.reduce((a, p) => a + p.w, 0), first = pools[pools.length - 1];
+  for (const p of pools) { r -= p.w; if (r <= 0) { first = p; break; } }
+  const ordered = [first, ...pools.filter((p) => p !== first).sort((a, b) => b.w - a.w)].map((p) => p.list);
+  const tiers = [...ordered.map(fresh), ...ordered.map(notAvoided)];
   for (const t of tiers) if (t.length) return t[Math.min(t.length - 1, Math.floor(rng() * t.length))];
   const fb = notAvoided(levelDesc(MUSIC_FALLBACK_IDS));
   return fb.length ? fb[Math.min(fb.length - 1, Math.floor(rng() * fb.length))] : null;

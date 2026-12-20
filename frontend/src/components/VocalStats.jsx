@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { buildMelody, degreeLabel, levelNumber } from '../vocal/levels.js';
 import { melodyToLevel } from '../vocal/melody.js';
+import { isLibraryId } from '../vocal/library.js';
 
 const RANGES = [[20, '20'], [50, '50'], [200, 'все']];
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
@@ -9,7 +10,7 @@ const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 
 // Статистика запрашивается только когда раздел раскрыли и только по одному выбранному упражнению —
 // на сервер не уходит ничего лишнего. Данные живут только в памяти открытого экрана.
-export default function VocalStats({ levels, melodies, getMelody, initialId }) {
+export default function VocalStats({ levels, libraryLevels = [], melodies, getMelody, initialId }) {
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState(initialId ?? 0);
   const [range, setRange] = useState(50);
@@ -28,8 +29,8 @@ export default function VocalStats({ levels, melodies, getMelody, initialId }) {
         if (!d) {
           d = await api.getVocalStats(sel);
           // подписи нот-ступеней: из уровня или из своей мелодии
-          let level = levels.find((l) => l.id === sel);
-          if (!level && sel >= 1000) {
+          let level = levels.find((l) => l.id === sel) || libraryLevels.find((l) => l.id === sel);
+          if (!level && sel >= 1000 && !isLibraryId(sel)) {
             const m = await getMelody(sel - 1000);
             level = m ? melodyToLevel(m) : null;
           }
@@ -42,7 +43,7 @@ export default function VocalStats({ levels, melodies, getMelody, initialId }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [open, sel, levels, getMelody]);
+  }, [open, sel, levels, libraryLevels, getMelody]);
 
   const pick = (id) => {
     setSel(id);
@@ -62,6 +63,7 @@ export default function VocalStats({ levels, melodies, getMelody, initialId }) {
       <summary>📈 Статистика по упражнениям</summary>
       <select className="vocal-select" value={sel} onChange={(e) => pick(Number(e.target.value))}>
         {levels.map((l) => <option key={l.id} value={l.id}>{levelNumber(l)}. {l.name}</option>)}
+        {libraryLevels.map((l) => <option key={l.id} value={l.id}>Библиотека: {l.name}</option>)}
         {melodies.map((m) => <option key={m.id} value={1000 + m.id}>Моя: {m.name}</option>)}
       </select>
 

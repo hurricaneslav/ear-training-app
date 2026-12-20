@@ -4,7 +4,7 @@ import { INSTRUMENTS } from '../audio/instruments.js';
 import { midiToFreq } from '../audio/intervals.js';
 import { midiName, isBlackKey } from '../audio/pitch.js';
 import { MicTracker } from '../audio/mic.js';
-import { buildMelody, sliceMelody, degreeLabel, levelNumber } from '../vocal/levels.js';
+import { buildMelody, sliceMelody, degreeLabel, levelTitle } from '../vocal/levels.js';
 import { scoreNote, summarize } from '../vocal/scoring.js';
 import { nextTonic, volToGain } from '../vocal/settings.js';
 import VocalSettings, { SoundControls, SensControl, TONIC_MIN, TONIC_MAX } from './VocalSettings.jsx';
@@ -381,7 +381,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
   const shift = (d) => onCfg({ tonic: Math.max(TONIC_MIN, Math.min(TONIC_MAX, cfg.tonic + d)) });
   const seriesPoints = rounds.reduce((a, r) => a + (r.partial || r.practice ? 0 : r.points), 0);
   const stripNotes = useMemo(() => buildMelody(level, cfg.tonic, 100), [level, cfg.tonic]);
-  const title = level.custom ? level.name : `${levelNumber(level)}. ${level.name}`;
+  const title = levelTitle(level);
 
   return (
     <div className="screen">

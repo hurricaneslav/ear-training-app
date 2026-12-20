@@ -4,15 +4,20 @@ import VocalFree from './VocalFree.jsx';
 import VocalSettings, { TONIC_MIN, TONIC_MAX } from './VocalSettings.jsx';
 import VocalStats from './VocalStats.jsx';
 import MelodyEditor from './MelodyEditor.jsx';
-import { ORDERED_LEVELS, levelNumber } from '../vocal/levels.js';
+import VocalLibrary from './VocalLibrary.jsx';
+import { ORDERED_LEVELS, levelNumber, levelTitle } from '../vocal/levels.js';
+import { LIBRARY, LIBRARY_LEVELS, libraryLevel, libraryTonic } from '../vocal/library.js';
+import { voiceRange } from '../trainer/store.js';
 import { melodyToLevel } from '../vocal/melody.js';
 import { loadCfg, saveCfg } from '../vocal/settings.js';
 import { setMasterVolume } from '../audio/synth.js';
+import { midiName } from '../audio/pitch.js';
 import { api } from '../api.js';
 import { subscribe, getData, patchData, loadData, isLoading } from '../data.js';
 
 export default function Vocal({ onBack }) {
-  // view: null (список) | 'free' | { type: 'choose', level, locked } | { type: 'level', level, practice } | { type: 'editor', melody }
+  // view: null (список) | 'free' | 'library' | { type: 'choose', level, locked, from?, note? } | { type: 'level', level, practice, from? } | { type: 'editor', melody }
+  // from: 'library' — вернуться в библиотеку, а не в общий список
   const [view, setView] = useState(null);
   // Прогресс и список мелодий — из общего кэша (загружается один раз при открытии приложения), экран открывается сразу
   const data = useSyncExternalStore(subscribe, getData);
@@ -78,6 +83,16 @@ export default function Vocal({ onBack }) {
     } catch (e) { setError('Не удалось загрузить мелодию. Проверь связь.'); }
     setBusy(false);
   };
+  // открыть мелодию из библиотеки: тональность подбирается под диапазон голоса (все ноты внутри него);
+  // сменить тонику можно в настройках — как у остальных уровней
+  const openLibrary = (entry) => {
+    const { tonic, fits } = libraryTonic(entry, voiceRange(), { min: TONIC_MIN, max: TONIC_MAX });
+    onCfg({ tonic });
+    setView({
+      type: 'choose', level: libraryLevel(entry), locked: false, from: 'library', entry,
+      note: fits ? null : 'Мелодия шире твоего диапазона голоса — часть нот будет на краю или за ним. Диапазон можно уточнить в свободном режиме.',
+    });
+  };
   const editMelody = async (summary) => {
     setBusy(true); setError('');
     try { setView({ type: 'editor', melody: await getMelody(summary.id) }); }
@@ -98,6 +113,10 @@ export default function Vocal({ onBack }) {
     api.getVocalProgress().then(setProgress).catch(() => {});
     setView(null);
   };
+
+  if (view === 'library') {
+    return <VocalLibrary progress={progress} ready={ready} onOpen={openLibrary} onBack={() => setView(null)} />;
+  }
 
   if (view === 'free') {
     return <VocalFree cfg={cfg} onCfg={onCfg} onBack={() => setView(null)} />;
@@ -123,18 +142,26 @@ export default function Vocal({ onBack }) {
     const st = stars(level.id);
     return (
       <div className="screen">
-        <button className="back-btn" onClick={() => setView(null)}>‹ К уровням</button>
-        <h2>{level.custom ? level.name : `${levelNumber(level)}. ${level.name}`}</h2>
+        <button className="back-btn" onClick={() => setView(view.from === 'library' ? 'library' : null)}>{view.from === 'library' ? '‹ К библиотеке' : '‹ К уровням'}</button>
+        <h2>{levelTitle(level)}</h2>
         <p className="muted" style={{ marginTop: 4 }}>
           {level.desc} · допуск ±{level.tol}¢
           {p ? ` · ${'★'.repeat(st)}${'☆'.repeat(3 - st)} рекорд ${p.best_score}` : ' · ещё не пройден'}
         </p>
+        {view.entry && (
+          <p className="muted" style={{ marginTop: 6 }}>
+            Тональность подобрана под твой диапазон: тоника {midiName(cfg.tonic)}.{' '}
+            {view.entry.verified === 'sources' ? 'Нотная запись сверена с публичными источниками.' : 'Нотная запись сделана по памяти (общеизвестная мелодия) и ещё не сверена с нотами — если слышишь неверную ноту, это ошибка записи, а не твоя.'}
+            {view.entry.partial ? ' Записана только первая половина песни.' : ''}
+          </p>
+        )}
+        {view.note && <p className="vocal-error" style={{ marginTop: 6 }}>{view.note}</p>}
 
         <button
           className="card-btn mode-btn"
           style={{ marginTop: 16, opacity: view.locked ? 0.4 : 1 }}
           disabled={view.locked}
-          onClick={() => setView({ type: 'level', level, practice: false })}
+          onClick={() => setView({ type: 'level', level, practice: false, from: view.from })}
         >
           <span>
             🏆 Испытание
@@ -146,7 +173,7 @@ export default function Vocal({ onBack }) {
           </span>
           <span className="muted">{view.locked ? '🔒' : '›'}</span>
         </button>
-        <button className="card-btn mode-btn" onClick={() => setView({ type: 'level', level, practice: true })}>
+        <button className="card-btn mode-btn" onClick={() => setView({ type: 'level', level, practice: true, from: view.from })}>
           <span>
             🎯 Практика
             <span className="muted" style={{ display: 'block', marginTop: 3 }}>
@@ -163,7 +190,7 @@ export default function Vocal({ onBack }) {
     const level = view.level;
     const practice = !!view.practice;
     const i = ORDERED_LEVELS.findIndex((l) => l.id === level.id);
-    const nxt = !level.custom && i >= 0 ? ORDERED_LEVELS[i + 1] || null : null;
+    const nxt = !level.custom && !level.library && i >= 0 ? ORDERED_LEVELS[i + 1] || null : null;
     return (
       <VocalSession
         key={`${level.id}${practice ? 'p' : ''}`}
@@ -172,7 +199,7 @@ export default function Vocal({ onBack }) {
         onCfg={onCfg}
         practice={practice}
         hasNext={!!nxt}
-        onBack={() => setView(null)}
+        onBack={() => setView(view.from === 'library' ? 'library' : null)}
         onNext={() => nxt && setView({ type: 'level', level: nxt, practice: false })}
         onSaved={onAttempt}
       />
@@ -198,6 +225,16 @@ export default function Vocal({ onBack }) {
           <span className="muted" style={{ display: 'block', marginTop: 3 }}>Вся клавиатура: пой и смотри, какую ноту берёшь, измерь свой диапазон</span>
         </span>
         <span className="muted">›</span>
+      </button>
+
+      <button className="card-btn" onClick={() => setView('library')}>
+        <span>
+          📚 Библиотека мелодий
+          <span className="muted" style={{ display: 'block', marginTop: 3 }}>
+            Народные и классические мелодии (Happy Birthday, Ode to Joy, Silent Night…) — в тональности под твой голос
+          </span>
+        </span>
+        <span className="muted">{LIBRARY.filter((e) => stars(e.id) >= 1).length}/{LIBRARY.length} ›</span>
       </button>
 
       <details className="vocal-details" style={{ marginTop: 6 }}>
@@ -258,7 +295,7 @@ export default function Vocal({ onBack }) {
       </button>
 
       <div className="section-title">Статистика</div>
-      <VocalStats levels={ORDERED_LEVELS} melodies={melodies} getMelody={getMelody} initialId={initialStats} />
+      <VocalStats levels={ORDERED_LEVELS} libraryLevels={LIBRARY_LEVELS} melodies={melodies} getMelody={getMelody} initialId={initialStats} />
     </div>
   );
 }

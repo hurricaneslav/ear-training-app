@@ -301,7 +301,7 @@ export default function Trainer({ onBack }) {
       {head}
       <h3 style={{ margin: '0 0 8px' }}>{blockTitle(block)}</h3>
       {block.kind === 'music'
-        ? <MusicRunner key={`${idx}:${block.skillId}:${block.music.levelId || block.music.melodyId}`} block={block} range={range} onDone={blockDone} onSkip={skipBlock} />
+        ? <MusicRunner key={`${idx}:${block.skillId}:${block.music.levelId || block.music.libId || block.music.melodyId}`} block={block} range={range} onDone={blockDone} onSkip={skipBlock} />
         : block.modality === 'hear'
           ? <HearRunner key={`${idx}:${block.skillId}`} block={block} states={states} focus={block.focus} onDone={blockDone} />
           : <SingRunner key={`${idx}:${block.skillId}`} block={block} states={states} range={range} onDone={blockDone} onSkip={skipBlock} onRangeUpdate={onRangeUpdate} />}

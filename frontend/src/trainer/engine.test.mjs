@@ -7,6 +7,7 @@ import {
   CFG, pickTrack, emptyLedger, decayLedger, addToLedger, minutesByTrack, rngFromSeed,
 } from './engine.js';
 import { SEVENTH_GATE } from './skills.js';
+import { LIBRARY } from '../vocal/library.js';
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log('ok  ' + name); };
@@ -364,9 +365,11 @@ test('музыкальный блок: свои мелодии и встроен
   const melodies = [{ id: 7, name: 'Моя', note_count: 9 }, { id: 8, name: 'Вторая', note_count: 12 }];
   const kinds = new Set();
   for (let d = 0; d < 30; d++) kinds.add(buildPlan({ states: richStates(), today: addDays(TODAY, d), range: RANGE, music: { melodies, recent: [] } }).blocks.at(-1).music.kind);
-  assert.deepEqual([...kinds].sort(), ['level', 'melody']);
-  const p = plan({ music: { melodies: [], recent: ['level:8', 'level:9', 'level:11'] } });
-  assert.equal(p.blocks.at(-1).music.levelId, 13, 'недавние три исключены');
+  assert.deepEqual([...kinds].sort(), ['level', 'library', 'melody'], 'три источника: свои мелодии, библиотека, старые уровни');
+  // недавние исключены: если «недавними» объявить всю библиотеку и три уровня из четырёх — остаётся уровень 13
+  const libKeys = LIBRARY.map((e) => `lib:${e.id}`);
+  const p = plan({ music: { melodies: [], recent: [...libKeys, 'level:8', 'level:9', 'level:11'] } });
+  assert.equal(p.blocks.at(-1).music.levelId, 13, 'недавние исключены');
   const q = replaceBlock({ states: richStates(), today: TODAY, plan: p, index: p.blocks.length - 1, range: RANGE, music: { melodies: [], recent: [] } });
   assert.notEqual(q.blocks.at(-1).music.levelId, p.blocks.at(-1).music.levelId);
   assert.equal(q.blocks.length, p.blocks.length);

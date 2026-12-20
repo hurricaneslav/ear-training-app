@@ -2,11 +2,12 @@
 import assert from 'node:assert/strict';
 import { LEVELS } from '../vocal/levels.js';
 import {
-  levelItem, melodyItem, itemFits, trimEvents, musicExercise, musicAttempts, pickMusic,
+  levelItem, melodyItem, libraryItem, itemFits, trimEvents, musicExercise, musicAttempts, pickMusic,
   MUSIC_LEVEL_IDS, MUSIC_STAGES, MUSIC_MAX_SEC,
 } from './music.js';
 import { planAttempt } from './singPlan.js';
 import { evalNotes } from './evaluate.js';
+import { LIBRARY } from '../vocal/library.js';
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log('ok  ' + name); };
@@ -57,10 +58,11 @@ test('своя мелодия: паузы сохраняются, длинная
   assert.ok(ex && ex.events.length === item.events.length);
 });
 
-test('выбор: подходящая мелодия есть всегда; если ничего не лезет — запасные «Разминка/Арпеджио»', () => {
+test('выбор: подходящая мелодия есть всегда, если диапазон хоть сколько-то разумный; совсем узкий — нет блока', () => {
   for (const R of RANGES) assert.ok(pickMusic({ range: R, rng: mkRng(5) }));
-  const narrow = pickMusic({ range: { lo: 60, hi: 67 }, rng: mkRng(5) }); // 7 полутонов: мелодии I–III не влезают
-  assert.ok(narrow && [0, 3].includes(narrow.levelId), JSON.stringify(narrow));
+  const narrow = pickMusic({ range: { lo: 60, hi: 67 }, rng: mkRng(5) }); // 7 полутонов: мелодии I–III не влезают, а короткие из библиотеки — да
+  assert.ok(narrow && (narrow.kind === 'library' || [0, 3].includes(narrow.levelId)), JSON.stringify(narrow));
+  assert.equal(pickMusic({ range: { lo: 60, hi: 62 }, rng: mkRng(5) }), null, 'в 2 полутона не помещается ничего — блока нет, а не мелодия за пределами голоса');
 });
 
 test('оценка музыкальной попытки: идеальное пение по плану → все ноты попали (проход через planAttempt + evalNotes)', () => {
@@ -74,6 +76,40 @@ test('оценка музыкальной попытки: идеальное п�
   }
   const r = evalNotes(frames, p.notes, p.tol, 'exact');
   assert.equal(r.r, 1);
+});
+
+test('библиотека в музыкальном блоке: берутся только короткие мелодии, они влезают в диапазон, тональность одна на весь блок', () => {
+  const seen = new Set();
+  for (let seed = 1; seed <= 200; seed++) {
+    const R = RANGES[seed % RANGES.length];
+    const d = pickMusic({ range: R, rng: mkRng(seed * 13 + 5) });
+    if (!d || d.kind !== 'library') continue;
+    const e = LIBRARY.find((x) => x.id === d.libId);
+    seen.add(e.slug);
+    const item = libraryItem(e);
+    const sec = (e.totalBeats - e.leadBeats) * (60 / item.bpm);
+    assert.ok(sec <= 24, `${e.slug}: ${sec.toFixed(1)} с — слишком длинная для блока`);
+    assert.ok(itemFits(item, R));
+    let key = null;
+    MUSIC_STAGES.forEach((st) => {
+      const ex = musicExercise(item, st, { range: R, rng: mkRng(seed + st), fixedTonic: key });
+      assert.ok(ex); if (key == null) key = ex.tonic; assert.equal(ex.tonic, key);
+      ex.events.forEach((ev) => assert.ok(ex.tonic + ev.semi >= R.lo && ex.tonic + ev.semi <= R.hi));
+      planAttempt(ex, st);
+    });
+    const a = musicAttempts(item, R);
+    assert.ok(a.attempts >= 3 && a.seconds >= 90 && a.seconds <= 200, `${e.slug}: ${a.attempts} попыток, ${a.seconds} с`);
+  }
+  assert.ok(seen.size >= 5, 'в выбор попадают разные мелодии библиотеки: ' + [...seen]);
+  assert.ok(!seen.has('silent-night') && !seen.has('jingle-bells') && !seen.has('ode-to-joy'), 'длинные — не берём');
+});
+
+test('«Другое» в музыкальном блоке: avoid исключает и мелодию библиотеки', () => {
+  const first = pickMusic({ range: RANGES[1], rng: mkRng(4), melodies: [] });
+  for (let i = 0; i < 30; i++) {
+    const d = pickMusic({ range: RANGES[1], rng: mkRng(100 + i), melodies: [], avoid: first });
+    assert.ok(d && JSON.stringify(d) !== JSON.stringify(first));
+  }
 });
 
 console.log(`\n${n} тестов прошло`);

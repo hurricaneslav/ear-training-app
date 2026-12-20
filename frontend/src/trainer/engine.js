@@ -3,7 +3,7 @@
 import { SKILLS, SKILL_BY_ID, hasHear, hasSing, READY_MASTERY, gateOpen } from './skills.js';
 import { singFeasible } from './material.js';
 import { DEFAULT_RANGE } from './range.js';
-import { pickMusic, musicBlock } from './music.js';
+import { pickMusic, musicBlock, musicKey } from './music.js';
 
 export const CFG = {
   ALPHA: 0.25,            // вес новой попытки в скользящем среднем mastery
@@ -498,7 +498,7 @@ export function replaceBlock({ states, today, plan, index, range = DEFAULT_RANGE
   if (cur && cur.role === 'music') {
     const rng = rngFromSeed(`${today}|music|${index}|${cur.music ? cur.music.name : ''}`);
     const mb = buildMusicBlock({ range, rng, music: { ...music, avoid: cur.music } });
-    if (!mb || (mb.music.kind === cur.music.kind && (mb.music.levelId || mb.music.melodyId) === (cur.music.levelId || cur.music.melodyId))) return plan;
+    if (!mb || musicKey(mb.music) === musicKey(cur.music)) return plan;
     return { ...plan, blocks: plan.blocks.map((b, i) => (i === index ? mb : b)) };
   }
   const taken = new Set(plan.blocks.map((b) => b.skillId));
