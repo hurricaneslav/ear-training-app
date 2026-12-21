@@ -324,7 +324,7 @@ function singEcho(def, stage, ctx) {
     const tonic = tonicFor(span, ctx);
     if (tonic == null) continue;
     return mkEx(def, {
-      tonic, events, bpm: bpmFor(stage, rhythm), span, cueBeats: 2, drone: 0, preview: true,
+      tonic, events, bpm: bpmFor(stage), span, cueBeats: 2, drone: 0, preview: true,
       prompt: `Повтори фразу (${len} нот, ${MODES[mode].name.split(' (')[0].toLowerCase()}), тоника ${noteName(tonic)}`,
       sub: events.map((e) => DEG_LABEL[((e.semi % 12) + 12) % 12]).join(' '),
     });

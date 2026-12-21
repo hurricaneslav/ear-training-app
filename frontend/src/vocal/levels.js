@@ -53,7 +53,7 @@ export const ORDERED_LEVELS = LEVEL_ORDER.map((id) => LEVELS.find((l) => l.id ==
 ORDERED_LEVELS.forEach((l, i) => { l.difficulty = i; }); // для очков: чем дальше в списке, тем выше множитель
 export const levelNumber = (level) => LEVEL_ORDER.indexOf(level.id) + 1; // 0 — не встроенный уровень
 // Заголовок: у встроенных уровней — с номером; у своих мелодий и мелодий библиотеки — просто название
-export const levelTitle = (level) => (level.custom || level.library ? level.name : `${levelNumber(level)}. ${level.name}`);
+export const levelTitle = (level) => (level.custom || level.library || level.trainer ? level.name : `${levelNumber(level)}. ${level.name}`);
 
 // Ступень относительно тоники: 1, ♭2, 2, ♭3, 3, 4, ♯4, 5, ♭6, 6, ♭7, 7.
 // ' — октавой выше (1' = октава), запятая — октавой ниже.

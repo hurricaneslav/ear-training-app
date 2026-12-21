@@ -113,7 +113,7 @@ test('ритм: синкопа и восьмые дают разные длит�
 
 test('арпеджио, лады, аккорды по ступеням, второй голос: ВСЕ ноты одной длины; длина ноты — параметр стадии', () => {
   const ids = SKILLS.filter((d) => ['mode', 'chord', 'chordDeg', 'echo', 'harm_voice2'].includes(d.family) && d.params.rhythm !== 'eighths' && d.params.rhythm !== 'syncopa').map((d) => d.id);
-  const want = { 1: 1.0, 2: 1.0, 3: 0.8, 4: 0.65, 5: 0.5 };
+  const want = { 1: 3.5, 2: 3.5, 3: 3.25, 4: 3, 5: 3 };
   let checked = 0;
   for (const id of ids) {
     const def = SKILLS.find((d) => d.id === id);
@@ -136,11 +136,11 @@ test('кадансовая фраза: удлинённая последняя �
   assert.deepEqual(a.map((e) => e.semi), b.map((e) => e.semi), 'опция меняет только длительность');
 });
 
-test('ритмические фразы: самая короткая нота не короче 0.35 с даже на 5-й стадии', () => {
+test('ритмические фразы: самая короткая нота (восьмая) не короче 1.5 с на любой стадии', () => {
   for (const st of [1, 3, 5]) {
     const ex = singExercise(SKILLS.find((d) => d.id === 'D:rhythm:syncopa'), st, { range: { lo: 40, hi: 72 }, rng: mkRng(9), states: {} });
     const mn = Math.min(...ex.events.map((e) => (e.beats * 60) / ex.bpm));
-    assert.ok(mn >= 0.35 - 1e-9, `ст.${st}: ${mn}`);
+    assert.ok(mn >= 1.5 - 1e-9, `ст.${st}: ${mn}`);
   }
 });
 

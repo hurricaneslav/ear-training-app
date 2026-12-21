@@ -12,7 +12,7 @@ import { LIBRARY } from '../vocal/library.js';
 import { mkEx, spanOf, tonicFor } from './material.js';
 import { fitTonics } from './range.js';
 import { noteName, DEG_LABEL } from './theory.js';
-import { planAttempt } from './singPlan.js';
+import { modeForStage } from './session.js';
 
 export const MUSIC_LEVEL_IDS = [8, 9, 11, 13];   // «Мелодия I», «Минорная мелодия», «Мелодия II», «Мелодия III»
 export const MUSIC_FALLBACK_IDS = [0, 3];        // если ни одна мелодия не влезает в узкий диапазон: «Разминка», «Арпеджио»
@@ -22,9 +22,10 @@ export const MUSIC_LIB_MAX_SEC = 24;             // из библиотеки �
 export const MUSIC_TARGET_SEC = 150;             // цель по времени блока: ~2.5 минуты
 export const MUSIC_MIN_ATTEMPTS = 3;
 export const MUSIC_MAX_ATTEMPTS = 5;
-export const MUSIC_OVERHEAD_SEC = 6;             // тап «Спеть», чтение результата, «Дальше»
-// Опора по номеру попытки: подпеваешь → эхо → по памяти (после одного прослушивания) → и дальше по памяти
-export const MUSIC_STAGES = [1, 2, 3, 3, 3];
+export const MUSIC_OVERHEAD_SEC = 8;             // тап «Тест», чтение результата, «Следующая попытка»
+export const MUSIC_LEAD_SEC = 2.4;               // как в VocalSession: сначала звучит тоника (MEL0)
+// Опора по номеру попытки: сначала подпеваешь (три попытки), «фраза → повтор» и «по памяти» — по одной в конце
+export const MUSIC_STAGES = [1, 1, 1, 2, 3];
 export const MUSIC_BPM = { min: 50, max: 96 };
 
 const keyOf = (d) => (d.kind === 'level' ? `level:${d.levelId}` : d.kind === 'library' ? `lib:${d.libId}` : `melody:${d.melodyId}`);
@@ -124,14 +125,16 @@ export function musicExercise(item, stage, ctx = {}) {
   });
 }
 
-// Сколько попыток уложить в ~2.5 минуты: считаем по настоящим планам попыток (planAttempt) на стадиях блока
+// Сколько попыток уложить в ~2.5 минуты: считаем по ритму экрана пения (тоника 2.4 с + мелодия + 0.6 с; у «фраза → повтор»
+// мелодия звучит ещё раз + пауза 2 с) и по времени на нажатия
 export function musicAttempts(item, range) {
   let total = 0, n = 0;
   for (let i = 0; i < MUSIC_MAX_ATTEMPTS; i++) {
     const st = MUSIC_STAGES[i];
     const ex = musicExercise(item, st, { range, rng: () => 0.5 });
     if (!ex) break;
-    const sec = planAttempt(ex, st, { firstAttempt: i === 0, calibrate: i === 0 }).end + MUSIC_OVERHEAD_SEC;
+    const dur = Math.max(...ex.events.map((e) => e.start + e.beats)) * (60 / ex.bpm);
+    const sec = MUSIC_LEAD_SEC + dur + 0.6 + (modeForStage(st) === 'listenFirst' ? dur + 2 : 0) + MUSIC_OVERHEAD_SEC;
     if (n >= MUSIC_MIN_ATTEMPTS && total + sec > MUSIC_TARGET_SEC + 20) break;
     total += sec; n += 1;
     if (n >= MUSIC_MIN_ATTEMPTS && total >= MUSIC_TARGET_SEC - 25) break;

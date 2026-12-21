@@ -2,6 +2,7 @@
 // генератор плана. Без UI и без обращений к серверу — всё чистые функции (проверяются в engine.test.mjs).
 import { SKILLS, SKILL_BY_ID, hasHear, hasSing, READY_MASTERY, gateOpen } from './skills.js';
 import { singFeasible } from './material.js';
+import { isPausedSkill } from './session.js';
 import { DEFAULT_RANGE } from './range.js';
 import { pickMusic, musicBlock, musicKey } from './music.js';
 
@@ -11,6 +12,10 @@ export const CFG = {
   PROMOTE_WINDOW: 8,      // окно попыток для повышения стадии
   PROMOTE_RATE: 0.85,     // доля успехов в окне для повышения
   MIN_SESSIONS: 2,        // повышение — только если успех набран минимум в 2 разных сессиях
+  // Со стадии 1 («подпеваешь») переходим на «фразу → повтор» и «по памяти» НЕ быстро: главный режим — подпевание,
+  // и пока на нём нет хорошей статистики, остальные режимы должны попадаться по минимуму
+  PROMOTE_WINDOW_STAGE1: 20,
+  MIN_SESSIONS_STAGE1: 4,
   DEMOTE_WINDOW: 6,
   DEMOTE_RATE: 0.55,      // меньше этой доли успехов в окне из 6 → стадия вниз
   READY_MASTERY,
@@ -31,6 +36,7 @@ export const CFG = {
   TRACK_QUOTA: { B: 0.30, D: 0.25, A: 0.20, F: 0.10, C: 0.10, E: 0.05 },
   LEDGER_DECAY: 0.85,      // «память» о потраченном времени: вес прошлых дней падает на 15% в день (≈ окно в неделю)
   CATCHUP_MAX: 5,          // минут: не больше этого «долга» трека учитываем за раз (только что открытый трек не заберёт всё)
+  SING_SHARE: 0.8,         // доля блоков, которые идут пением, если навык допускает и слух, и пение
   PLAN_EST: 2.5,           // минут на блок при распределении по трекам (точная оценка блока известна позже)
   MUSIC_EST: 2.5,          // минут на музыкальный блок
 };
@@ -152,8 +158,10 @@ export function applyResults(sk, def, results, { sessionId, today }) {
   const win = (n) => s.recent.slice(-n);
   const rate = (arr) => arr.filter(ok).length / arr.length;
 
-  if (s.stage < def.maxStage && s.recent.length >= CFG.PROMOTE_WINDOW
-      && rate(win(CFG.PROMOTE_WINDOW)) >= CFG.PROMOTE_RATE && s.stageSessions >= CFG.MIN_SESSIONS) {
+  const pw = s.stage === 1 ? CFG.PROMOTE_WINDOW_STAGE1 : CFG.PROMOTE_WINDOW;
+  const ms = s.stage === 1 ? CFG.MIN_SESSIONS_STAGE1 : CFG.MIN_SESSIONS;
+  if (s.stage < def.maxStage && s.recent.length >= pw
+      && rate(win(pw)) >= CFG.PROMOTE_RATE && s.stageSessions >= ms) {
     events.push({ type: 'promoted', id: s.id, from: s.stage, to: s.stage + 1 });
     s.stage += 1; s.recent = []; s.stageSessions = 0; s.changed = today; s.due = addDays(today, 1);
   } else if (s.stage > 1 && s.recent.length >= CFG.DEMOTE_WINDOW && rate(win(CFG.DEMOTE_WINDOW)) < CFG.DEMOTE_RATE) {
@@ -233,7 +241,7 @@ export function priorityOf(sk, def, today) {
 export function modalitiesFor(def, sk, opts) {
   const out = [];
   if (hasHear(def)) out.push('hear');
-  if (hasSing(def) && opts.mic && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
+  if (hasSing(def) && !isPausedSkill(def) && opts.mic && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
   return out;
 }
 
@@ -256,11 +264,10 @@ function candidatesOf(states, today, opts, { relaxDue = false } = {}) {
   return eligible.length ? eligible : cands;
 }
 
-// Способ ответа: чередуем слух и пение, чтобы блоки подряд были разными
+// Способ ответа: где можно петь — в основном поём (акцент тренировки на пении в общем интерфейсе), слух — реже
 function chooseModality(c, prevModality, rng) {
   if (c.mods.length === 1) return c.mods[0];
-  const other = c.mods.find((m) => m !== prevModality);
-  return rng() < 0.75 ? other : c.mods[0];
+  return rng() < CFG.SING_SHARE ? 'sing' : 'hear';
 }
 
 // ---------- квоты по трекам ----------
@@ -425,6 +432,12 @@ export function buildPlan({ states, today, mode = 'full', length = 15, seed = to
   if (mode === 'full' && mic && music !== false) {
     const mb = buildMusicBlock({ range, rng, music });
     if (mb) blocks.push(mb);
+    // в 20-минутной тренировке — две мелодии (акцент на пении музыки), вторая не повторяет первую
+    if (mb && length >= 20) {
+      const m = music || {};
+      const mb2 = buildMusicBlock({ range, rng, music: { ...m, avoid: mb.music, recent: [...(m.recent || []), musicKey(mb.music)] } });
+      if (mb2 && musicKey(mb2.music) !== musicKey(mb.music)) blocks.push(mb2);
+    }
   }
   return { mode, blocks, minutes: Math.round(blocks.reduce((a, b) => a + b.est, 0) * 10) / 10, goal };
 }

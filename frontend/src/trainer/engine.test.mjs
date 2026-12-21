@@ -39,16 +39,36 @@ test('Лейтнер: верный блок двигает ящик, невер�
   assert.equal(s.box, 1); assert.equal(s.due, addDays(TODAY, 1));
 });
 
-test('повышение стадии: ≥85% в окне из 8 И минимум 2 разные сессии (отрезка тренировки)', () => {
+test('повышение со стадии 1 («подпеваешь») — медленное: ≥85% в окне из 20 И минимум 4 разные сессии', () => {
   const def = SKILL_BY_ID['B:degree:1:major'];
-  let r = applyResults(newState(def.id, true), def, [1, 1, 1, 1, 1, 1], { sessionId: 's1', today: TODAY });
-  r = applyResults(r.state, def, [1, 1], { sessionId: 's1', today: TODAY });
-  assert.equal(r.state.stage, 1, 'одной сессии мало');
-  r = applyResults(r.state, def, [1], { sessionId: 's2', today: TODAY });
+  let r = applyResults(newState(def.id, true), def, Array(12).fill(1), { sessionId: 's1', today: TODAY });
+  r = applyResults(r.state, def, Array(8).fill(1), { sessionId: 's2', today: TODAY });
+  assert.equal(r.state.stage, 1, '20 успешных попыток, но всего 2 сессии — рано');
+  r = applyResults(r.state, def, [1], { sessionId: 's3', today: TODAY });
+  assert.equal(r.state.stage, 1, 'три сессии — всё ещё рано');
+  r = applyResults(r.state, def, [1], { sessionId: 's4', today: TODAY });
   assert.equal(r.state.stage, 2);
   assert.equal(r.events[0].type, 'promoted');
   assert.deepEqual(r.state.recent, []);
   assert.equal(r.state.changed, TODAY);
+});
+
+test('повышение со стадии 2 и выше — как раньше: ≥85% в окне из 8 и минимум 2 сессии', () => {
+  const def = SKILL_BY_ID['B:degree:1:major'];
+  let r = applyResults({ ...newState(def.id, true), stage: 2 }, def, Array(8).fill(1), { sessionId: 's1', today: TODAY });
+  assert.equal(r.state.stage, 2, 'одной сессии мало');
+  r = applyResults(r.state, def, [1], { sessionId: 's2', today: TODAY });
+  assert.equal(r.state.stage, 3);
+});
+
+test('пение: четыре моторных упражнения (attack, dynamics, siren, range) приостановлены; hold и всё остальное поётся', () => {
+  const st = {};
+  SKILLS.forEach((d) => { st[d.id] = { ...newState(d.id, true), stage: 5 }; });
+  SKILLS.filter((d) => d.family === 'motor').forEach((d) => {
+    const mods = modalitiesFor(d, st[d.id], { mic: true, range: { lo: 40, hi: 72 } });
+    if (['attack', 'dynamics', 'siren', 'range'].includes(d.params.kind)) assert.ok(!mods.includes('sing'), d.id);
+    else assert.ok(mods.includes('sing'), d.id);
+  });
 });
 
 test('понижение: <55% в окне из 6 → стадия −1, завтра, сегодня не повторять', () => {
@@ -147,9 +167,14 @@ test('опытный: 6 блоков в порядке слотов, навык�
 
 test('способы ответа в плане чередуются, где навык позволяет', () => {
   const p = plan();
-  const sb = skillBlocks(p);
-  const flips = sb.filter((b, i) => i && b.modality !== sb[i - 1].modality).length;
-  assert.ok(flips >= 2, 'слух и пение должны чередоваться: ' + sb.map((b) => b.modality[0]).join(''));
+  // акцент на пении: там, где навык допускает и слух, и пение, поют в большинстве блоков (SING_SHARE = 0.8), но слух не пропадает
+  let sing = 0, both = 0;
+  for (let d = 0; d < 40; d++) {
+    buildPlan({ states: richStates(), today: addDays(TODAY, d), range: RANGE, mic: true, music: false }).blocks.forEach((b) => {
+      if (modalitiesFor(SKILL_BY_ID[b.skillId], richStates()[b.skillId], { mic: true, range: RANGE }).length === 2) { both++; if (b.modality === 'sing') sing++; }
+    });
+  }
+  assert.ok(both > 30 && sing / both > 0.65 && sing / both < 0.95, `доля пения: ${sing}/${both}`);
 });
 
 test('без микрофона: только слух, моторика и фразы исключены', () => {

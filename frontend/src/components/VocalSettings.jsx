@@ -35,7 +35,7 @@ function Slider({ label, value, min, max, step, onChange, suffix = '' }) {
 }
 
 // Звук опорных нот: инструмент, громкость, темп. Меняется прямо во время упражнения.
-export function SoundControls({ cfg, onCfg, level, showTempo = true }) {
+export function SoundControls({ cfg, onCfg, level, showTempo = true, showDrone = false }) {
   const bpm = level ? Math.round(level.bpm * cfg.tempo / 100) : null;
   return (
     <div>
@@ -46,6 +46,10 @@ export function SoundControls({ cfg, onCfg, level, showTempo = true }) {
       />
       <div className="vocal-sliders">
         <Slider label="Громкость" value={cfg.volume} min={0} max={150} step={5} suffix="%" onChange={(v) => onCfg({ volume: v })} />
+        <Slider label="Эталон (фраза, подсказки, аккомпанемент)" value={cfg.refVolume} min={0} max={150} step={5} suffix="%" onChange={(v) => onCfg({ refVolume: v })} />
+        {showDrone && (
+          <Slider label="Бурдон (повторяющийся бас тоники)" value={cfg.droneVolume} min={0} max={150} step={5} suffix="%" onChange={(v) => onCfg({ droneVolume: v })} />
+        )}
         {showTempo && (
           <Slider
             label={bpm ? `Темп · ${bpm} BPM` : 'Темп'}

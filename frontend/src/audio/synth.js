@@ -22,7 +22,9 @@ export function getAudioContext() {
 // Единая выходная точка для ВСЕХ звуков. Позволяет мгновенно заглушить
 // всё что играет сейчас (см. stopAllSounds) — без этого повторные нажатия
 // "▶" или быстрый переход между раундами накапливают звуки друг на друга.
+let busOverride = null;
 export function getMasterOut() {
+  if (busOverride) return busOverride; // внутри playOnBus все звуки идут через свою громкость
   const audioCtx = getAudioContext();
   if (!masterOut || masterOut.context !== audioCtx) {
     masterOut = audioCtx.createGain();
@@ -30,6 +32,20 @@ export function getMasterOut() {
     masterOut.connect(audioCtx.destination);
   }
   return masterOut;
+}
+
+// Планирует звуки (fn вызывает play-функции инструментов) через отдельный регулятор громкости volume (0…1.5):
+// так «эталон», аккомпанемент и бурдон можно сделать тише или выключить независимо друг от друга.
+// Регулятор подключён к общему master, поэтому stopAllSounds и общая громкость работают как раньше.
+export function playOnBus(volume, fn) {
+  if (!(volume > 0)) return; // громкость 0 — не планируем звук вообще
+  const audioCtx = getAudioContext();
+  const master = getMasterOut();
+  const bus = audioCtx.createGain();
+  bus.gain.value = volume;
+  bus.connect(master);
+  busOverride = bus;
+  try { fn(); } finally { busOverride = null; }
 }
 
 // Мгновенно обрывает всё текущее звучание: отключаем старый master (все ноды,

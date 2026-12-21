@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import HearRunner from './HearRunner.jsx';
-import SingRunner from './SingRunner.jsx';
+import TrainerSing from './TrainerSing.jsx';
 import MusicRunner from './MusicRunner.jsx';
 import EntryTest from './EntryTest.jsx';
 import { api, warmUp } from '../api.js';
@@ -15,6 +15,7 @@ import {
   CFG, buildPlan, buildControlPlan, nextBlocks, replaceBlock, applyBlock, refreshUnlocks, toApi, newState, isReady,
 } from '../trainer/engine.js';
 import { SKILLS, SKILL_BY_ID, TRACK_NAME, gateOpen, gateMissing } from '../trainer/skills.js';
+import { isPausedSkill } from '../trainer/session.js';
 import { singFeasible } from '../trainer/material.js';
 import { noteName } from '../trainer/theory.js';
 import { STAGE_NAME } from '../trainer/singPlan.js';
@@ -285,11 +286,11 @@ export default function Trainer({ onBack }) {
       <div className="screen">
         {head}
         <h2>{blockTitle(block)}</h2>
-        <p className="muted" style={{ marginTop: 4 }}>{block.kind === 'music' ? 'Музыка · подпеваешь → эхо → по памяти' : `${trackName(block.track)} · опора ${block.stage}: ${stageText}`}{block.control ? ' · без подсказок' : ''}</p>
+        <p className="muted" style={{ marginTop: 4 }}>{block.kind === 'music' ? 'Музыка · в основном подпеваешь' : `${trackName(block.track)} · опора ${block.stage}: ${stageText}`}{block.control ? ' · без подсказок' : ''}</p>
         {block.focus && <p className="muted" style={{ marginTop: 4 }}>Различаешь {block.focus.a} и {block.focus.b} — их ты путал чаще всего.</p>}
         {lastBlock && <p className="muted" style={{ marginTop: 4 }}>{lastBlock}</p>}
         {block.modality === 'hear' && isIOS() && <p className="ios-sound-hint">🔇 Если звука нет — проверь переключатель звонка сбоку iPhone.</p>}
-        {block.modality === 'sing' && <p className="muted" style={{ marginTop: 4 }}>Нужны наушники и микрофон. Каждая попытка запускается кнопкой «🎤 Спеть».</p>}
+        {block.modality === 'sing' && <p className="muted" style={{ marginTop: 4 }}>Нужны наушники и микрофон. Экран такой же, как в «Вокале»: нажми «🎤 Тест» — микрофон включается сразу, голос видно, даже пока звучит подсказка.</p>}
         <button className="big-btn primary" style={{ marginTop: 16 }} onClick={() => { unlockAudioContext(); setPhase('run'); }}>Поехали</button>
         <button className="big-btn" onClick={skipBlock}>Другое</button>
       </div>
@@ -304,7 +305,7 @@ export default function Trainer({ onBack }) {
         ? <MusicRunner key={`${idx}:${block.skillId}:${block.music.levelId || block.music.libId || block.music.melodyId}`} block={block} range={range} onDone={blockDone} onSkip={skipBlock} />
         : block.modality === 'hear'
           ? <HearRunner key={`${idx}:${block.skillId}`} block={block} states={states} focus={block.focus} onDone={blockDone} />
-          : <SingRunner key={`${idx}:${block.skillId}`} block={block} states={states} range={range} onDone={blockDone} onSkip={skipBlock} onRangeUpdate={onRangeUpdate} />}
+          : <TrainerSing key={`${idx}:${block.skillId}`} block={block} states={states} range={range} onDone={blockDone} onSkip={skipBlock} />}
     </div>
   );
 }
@@ -327,11 +328,13 @@ function SkillMap({ states, range, mic, onBack }) {
             const missing = unlocked ? null : s.requires.map((r) => SKILL_BY_ID[r]).find((d) => !isReady(states[d.id], d));
             const noRange = unlocked && s.modalities.length === 1 && s.modalities[0] === 'sing' && !singFeasible(s, range);
             const gated = s.gated && !gateOpen(states);
+            const paused = isPausedSkill(s);
             return (
               <div key={s.id} className="skill-row" style={{ opacity: unlocked && !gated ? 1 : 0.45 }}>
                 <span className="skill-title">{unlocked && !gated ? '' : '🔒 '}{s.title}</span>
                 <span className="muted skill-meta">
-                  {gated ? `ждёт: ${gateMissing(states).length ? gateMissing(states)[0].title : '—'} (септаккорды — после ступеней и фраз)`
+                  {paused ? 'приостановлено — нет экрана в общем интерфейсе пения'
+                    : gated ? `ждёт: ${gateMissing(states).length ? gateMissing(states)[0].title : '—'} (септаккорды — после ступеней и фраз)`
                     : unlocked ? `ст.${sk.stage} · ${pct(sk.mastery)}${isReady(sk, s) ? ' ✓' : ''}${noRange ? ' · нужен диапазон шире' : ''}` : `нужно: ${missing ? missing.title : '—'}`}
                 </span>
               </div>

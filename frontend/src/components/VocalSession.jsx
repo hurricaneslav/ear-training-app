@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ensureAudioRunning, stopAllSounds, unlockAudioContext, setMasterVolume } from '../audio/synth.js';
+import { ensureAudioRunning, stopAllSounds, unlockAudioContext, setMasterVolume, playOnBus } from '../audio/synth.js';
 import { INSTRUMENTS } from '../audio/instruments.js';
 import { midiToFreq } from '../audio/intervals.js';
 import { midiName, isBlackKey } from '../audio/pitch.js';
@@ -40,8 +40,15 @@ function makeRound({ level, tonic, octave, tempo, section, mode }) {
   let hi = Math.max(...ms, tonic) + pad;
   while (hi - lo < 14) { lo -= 1; hi += 1; }
   const end = (notes.length ? Math.max(...notes.map((n) => n.end)) : passStart) + 0.6;
+  // Аккомпанемент уровня (аккорды/бас/первый голос под упражнением тренера): level.accomp = [{ midis: [полутоны от тоники], start, beats, voice? }]
+  // и бурдон level.drone (полутоны от тоники): повторяющийся бас, пока идёт оцениваемая часть.
+  const beat = 60 / (level.bpm * (tempo / 100));
+  const accomp = (level.accomp || []).map((a) => ({ midis: a.midis.map((x) => tonic + x), start: a.start * beat, dur: a.beats * beat * 0.95, voice: a.voice }));
+  const droneMidi = level.drone != null ? tonic + level.drone : null;
+  const useAccomp = mode !== 'memory' || !!level.accompAlways; // «по памяти»: подсказка-аккомпанемент пропадает (как стадии ≥ 4 в тренере)
   return {
     tonic, notes, demo, phraseLen, passStart, lo, hi, octave, mode, end, tol: level.tol,
+    accomp: useAccomp ? accomp : [], droneMidi,
     partial: from > 0 || to < last, // тренировка участка — не идёт в статистику
   };
 }
@@ -49,7 +56,10 @@ function makeRound({ level, tonic, octave, tempo, section, mode }) {
 // practice: режим «Практика» — раунды идут как обычно, но ничего не пишется (ни очки, ни статистика, ни прогресс)
 // embedded: раунд встроен в блок «Тренировки дня» (без кнопок «назад» и «следующий уровень»);
 // onRoundDone(summary) вызывается после каждого завершённого тестового раунда
-export default function VocalSession({ level, cfg, onCfg, practice = false, embedded = false, onRoundDone, hasNext, onBack, onNext, onSaved }) {
+// trainer: блок «Тренировки дня» — раунд не пишется в статистику вокала (результат уходит в навык через onRoundDone), надписи без слова «практика»
+// againLabel / hideAgain: подпись кнопки повтора и её скрытие (когда попытки блока закончились)
+export default function VocalSession({ level, cfg, onCfg, practice = false, embedded = false, trainer = false, againLabel = 'Ещё раз', hideAgain = false, onRoundDone, hasNext, onBack, onNext, onSaved }) {
+  const noRecord = practice || trainer; // ничего не пишем в статистику вокала
   const [phase, setPhase] = useState('idle'); // idle | listen | test | wait | result
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -231,7 +241,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
     roundRef.current = makeRound(roundParams('test', cfgRef.current.tonic));
     draw(MEL0, null);
   };
-  useEffect(() => { if (phase === 'idle') showIdle(); /* eslint-disable-next-line */ }, [cfg.tonic, cfg.octave, cfg.tempo, cfg.testMode, cfg.showDegrees, sectionKey, phase]);
+  useEffect(() => { if (phase === 'idle') showIdle(); /* eslint-disable-next-line */ }, [cfg.tonic, cfg.octave, cfg.tempo, cfg.testMode, cfg.showDegrees, sectionKey, phase, level]);
 
   // ---------- раунд ----------
   const startRound = async (mode, tonic) => {
@@ -257,13 +267,26 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
 
     const t0 = ctx.currentTime + 0.15;
     const play = (INSTRUMENTS[c.instrument] || INSTRUMENTS.piano).play;
-    play(midiToFreq(tonic), t0 + 0.2, 1.5);
-    if (round.mode === 'listenFirst') {
-      round.demo.forEach((n) => play(midiToFreq(n.midi), t0 + n.start, n.dur * 0.92));
-      play(midiToFreq(tonic), t0 + MEL0 + round.phraseLen + 0.3, 1.2); // напоминание тоники перед повтором
-    } else if (round.mode === 'listen' || round.mode === 'along') {
-      round.notes.forEach((n) => play(midiToFreq(n.midi), t0 + n.start, n.dur * 0.92));
-    } // 'memory': кроме тоники ничего не играет
+    const bass = INSTRUMENTS.bass.play;
+    const refVol = volToGain(c.refVolume == null ? 100 : c.refVolume);   // «эталон»: фраза, подсказки, аккомпанемент
+    const droneVol = volToGain(c.droneVolume == null ? 0 : c.droneVolume); // бурдон: по умолчанию выключен
+    play(midiToFreq(tonic), t0 + 0.2, 1.5); // тоника в начале звучит всегда
+    const accompAt = (offset) => round.accomp.forEach((a) => a.midis.forEach((m) => (a.voice === 'bass' ? bass : play)(midiToFreq(m), t0 + offset + a.start, a.dur)));
+    playOnBus(refVol, () => {
+      if (round.mode === 'listenFirst') {
+        round.demo.forEach((n) => play(midiToFreq(n.midi), t0 + n.start, n.dur * 0.92));
+        accompAt(MEL0);
+      } else if (round.mode === 'listen' || round.mode === 'along') {
+        round.notes.forEach((n) => play(midiToFreq(n.midi), t0 + n.start, n.dur * 0.92));
+      } // 'memory': кроме тоники ничего не играет
+      accompAt(round.passStart); // в «по памяти» список пуст, если у уровня нет accompAlways (см. makeRound)
+    });
+    if (round.mode === 'listenFirst') play(midiToFreq(tonic), t0 + MEL0 + round.phraseLen + 0.3, 1.2); // напоминание тоники перед повтором
+    if (round.droneMidi != null) {
+      playOnBus(droneVol, () => {
+        for (let k = 0; round.passStart + k * 2.8 < round.end - 0.3; k++) bass(midiToFreq(round.droneMidi), t0 + round.passStart + k * 2.8, 3.2);
+      });
+    }
 
     const run = { frames: [], scored: [], live: null, rms: null, gate: 0, testing: mode === 'test' };
     let calibrated = false;
@@ -325,14 +348,14 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
     run.scored = results;
     const cv = canvasRef.current;
     if (cv) draw(round.end, run, { nowY: 36, px: Math.max(20, (cv.clientHeight - 70) / round.end) });
-    setResult({ ...summary, tonic: round.tonic, names: round.notes.map((n) => midiName(n.midi)), partial: round.partial, practice });
-    setRounds((rs) => [...rs.slice(-7), { n: roundNoRef.current, tonic: round.tonic, stars: summary.stars, points: summary.points, hit: summary.hitRate, avg: summary.avgAbsErr, partial: round.partial, practice }]);
+    setResult({ ...summary, tonic: round.tonic, names: round.notes.map((n) => midiName(n.midi)), partial: round.partial, practice: noRecord });
+    setRounds((rs) => [...rs.slice(-7), { n: roundNoRef.current, tonic: round.tonic, stars: summary.stars, points: summary.points, hit: summary.hitRate, avg: summary.avgAbsErr, partial: round.partial, practice: noRecord }]);
 
     if (onRoundDone && !round.partial) onRoundDone(summary);
     markActivity(); // любой завершённый раунд (и практика тоже) засчитывается в серию дней подряд
 
     // Статистика: одна короткая запись на раунд. Тренировка участка и режим «Практика» в зачёт не идут.
-    if (!round.partial && !practice) {
+    if (!round.partial && !noRecord) {
       api.postVocalAttempt({
         level_id: level.id,
         score: summary.points,
@@ -387,7 +410,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
     <div className="screen">
       {!embedded && <button className="back-btn" onClick={() => { stopNow(); onBack(); }}>‹ К уровням</button>}
       <h2>{title}</h2>
-      {practice && (
+      {practice && !trainer && (
         <p className="practice-badge">🎯 Практика — очки, звёзды и статистика не записываются</p>
       )}
       <p className="muted" style={{ marginBottom: 12 }}>
@@ -409,9 +432,11 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
         <button className="pill" style={{ textAlign: 'center' }} onClick={() => shift(-1)}>−</button>
         <div className="vocal-key">{level.custom ? 'Первая нота' : 'Тоника'} {midiName(cfg.tonic)}</div>
         <button className="pill" style={{ textAlign: 'center' }} onClick={() => shift(1)}>+</button>
-        <button className={`pill ${cfg.continuous ? 'on' : ''}`} style={{ textAlign: 'center' }} onClick={() => onCfg({ continuous: !cfg.continuous })}>
-          ∞ Непрерывно
-        </button>
+        {!embedded && (
+          <button className={`pill ${cfg.continuous ? 'on' : ''}`} style={{ textAlign: 'center' }} onClick={() => onCfg({ continuous: !cfg.continuous })}>
+            ∞ Непрерывно
+          </button>
+        )}
       </div>
 
       <div className="vocal-split">
@@ -420,8 +445,8 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
           {info && <p className="vocal-info">{info}</p>}
           {phase === 'wait' && <p className="vocal-info">Следующий раунд сейчас начнётся — тоника {midiName(cfg.tonic)}…</p>}
 
-          <SectionStrip notes={stripNotes} section={section} onChange={setSection} />
-          <div className="vocal-section-line">
+          {!embedded && <SectionStrip notes={stripNotes} section={section} onChange={setSection} />}
+          {!embedded && <div className="vocal-section-line">
             {section ? (
               <>
                 <span>Участок: ноты {section.from + 1}–{section.to + 1} из {stripNotes.length} · тренировка, в статистику не идёт</span>
@@ -430,7 +455,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
             ) : (
               <span className="muted">Выдели участок мышью на ленте нот, чтобы тренировать только его; с «∞ Непрерывно» он будет повторяться по кругу.</span>
             )}
-          </div>
+          </div>}
 
           <canvas ref={canvasRef} className="vocal-canvas" />
           <p className="muted" style={{ marginTop: 6 }}>
@@ -439,12 +464,12 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
 
           {rounds.length > 0 && (
             <div className="card" style={{ marginTop: 12 }}>
-              <div className="section-title" style={{ marginTop: 0 }}>{practice ? 'Серия · практика' : `Серия · ${seriesPoints} очков`}</div>
+              <div className="section-title" style={{ marginTop: 0 }}>{trainer ? 'Попытки блока' : practice ? 'Серия · практика' : `Серия · ${seriesPoints} очков`}</div>
               {rounds.map((r) => (
                 <div key={r.n} className="vocal-hist">
                   <span>Раунд {r.n} · {midiName(r.tonic)}{r.partial ? ' · участок' : ''}</span>
-                  {practice ? <span /> : <span>{'★'.repeat(r.stars)}{'☆'.repeat(3 - r.stars)}</span>}
-                  <span>{Math.round(r.hit * 100)}% ({r.avg == null ? '—' : Math.round(r.avg) + '¢'}){practice ? '' : ` · +${r.points}`}</span>
+                  {practice || trainer ? <span /> : <span>{'★'.repeat(r.stars)}{'☆'.repeat(3 - r.stars)}</span>}
+                  <span>{Math.round(r.hit * 100)}% ({r.avg == null ? '—' : Math.round(r.avg) + '¢'}){practice || trainer ? '' : ` · +${r.points}`}</span>
                 </div>
               ))}
             </div>
@@ -452,8 +477,8 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
 
           {result && (
             <div className="card" style={{ marginTop: 14 }}>
-              {result.practice ? (
-                <div style={{ fontSize: 22, marginBottom: 6 }}>🎯 Практика · попали {Math.round(result.hitRate * 100)}%</div>
+              {result.practice || trainer ? (
+                <div style={{ fontSize: 22, marginBottom: 6 }}>{trainer ? 'Попытка' : '🎯 Практика'} · попали {Math.round(result.hitRate * 100)}%</div>
               ) : (
                 <div style={{ fontSize: 22, marginBottom: 6 }}>
                   {'★'.repeat(result.stars)}{'☆'.repeat(3 - result.stars)}{' '}
@@ -473,11 +498,11 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
               <p className="muted" style={{ marginTop: 6 }}>
                 У каждой ноты: точность в % (в скобках — отклонение: + выше ноты, − ниже; 100¢ = полутон).
                 {result.partial && ' Это тренировка участка — в статистику не идёт.'}
-                {result.practice && ' Режим практики — в статистику не идёт.'}
+                {result.practice && !trainer && ' Режим практики — в статистику не идёт.'}
               </p>
-              {phase === 'result' && (
+              {phase === 'result' && !hideAgain && (
                 <div className="row" style={{ marginTop: 10 }}>
-                  <button className="big-btn" style={{ marginTop: 0 }} onClick={onTest}>Ещё раз</button>
+                  <button className="big-btn" style={{ marginTop: 0 }} onClick={onTest}>{againLabel}</button>
                   {result.passed && hasNext && !embedded && !result.partial && !result.practice && (
                     <button className="big-btn primary" style={{ marginTop: 0 }} onClick={onNext}>Следующий ›</button>
                   )}
@@ -491,7 +516,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
           <details className="vocal-details" open>
             <summary>Звук и микрофон — меняются прямо во время упражнения</summary>
             <div className="section-title">Звук опорных нот</div>
-            <SoundControls cfg={cfg} onCfg={onCfg} level={level} />
+            <SoundControls cfg={cfg} onCfg={onCfg} level={level} showDrone={!!level.drone || level.drone === 0} />
             <div className="section-title">Чувствительность микрофона</div>
             <SensControl cfg={cfg} onCfg={onCfg} />
             <p className="muted" style={{ marginTop: 8 }}>
