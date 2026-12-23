@@ -45,7 +45,8 @@ export function planAttempt(ex, stage, { firstAttempt = true, tonicChanged = fal
   if (st === 1) ex.events.forEach((e) => push('ref', [ex.tonic + e.semi], singStart + e.start * beat, e.beats * beat * 0.92));
   if (ex.drone != null && (st <= 3 || ex.droneAlways)) {
     const from = playCue ? cueStart : Math.max(0.2, singStart - 0.3);
-    push('drone', [ex.tonic + ex.drone], from, singEnd - from + 0.2);
+    // droneAlways — это не украшение, а бас, над которым поётся задание: у него своя громкость (эталон), а не «бурдон»
+    push(ex.droneAlways ? 'bass' : 'drone', [ex.tonic + ex.drone], from, singEnd - from + 0.2);
   }
   if ((ex.backing || []).length && (ex.backingAlways || st <= 3)) {
     ex.backing.forEach((b) => push('backing', b.midis, singStart + b.start * beat, b.beats * beat * 0.95));
@@ -55,12 +56,11 @@ export function planAttempt(ex, stage, { firstAttempt = true, tonicChanged = fal
     midi: ex.tonic + e.semi, semi: e.semi, label: e.label, scored: e.scored !== false,
     start: singStart + e.start * beat, end: singStart + (e.start + e.beats) * beat, dur: e.beats * beat,
   }));
-  // Со 2-й стадии начало пения привязывается к ТВОЕМУ вступлению (align): начал чуть раньше или позже счёта — это нормально.
-  // Запись идёт с запасом (+2.2 с) на позднее вступление.
-  const align = st >= 2;
+  // Ноты стоят там, где их показывают и проигрывают: начало пения НЕ подгоняется под вступление (такая подгонка сдвигала
+  // блоки относительно голоса и искажала оценку). Небольшое опоздание прощает оценка по устойчивому отрезку внутри ноты.
   return {
     sounds, clicks, notes, singStart, singEnd, listenEnd, previewWin, playCue, calibrate, tol: TOL_BY_STAGE[st - 1],
-    align, searchFrom: listenEnd + 0.15, end: singEnd + (align ? 2.8 : 0.6),
+    end: singEnd + 0.6,
     show: { blocks: st <= 3 && !(ex.preview && st >= 3), liveTrace: st <= 2, sub: st <= 3, path: st <= 3 },
     path: (ex.path || []).map((p) => ({ t: p.beat * beat, midi: ex.tonic + p.semi })),
   };

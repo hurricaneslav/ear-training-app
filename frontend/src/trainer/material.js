@@ -179,11 +179,11 @@ const ladder = (stage, arr) => arr[Math.max(1, Math.min(5, stage)) - 1];
 function singInterval(def, stage, ctx) {
   const { iv, dir } = def.params;
   const target = dir === 'up' ? IV[iv].s : -IV[iv].s;
-  const events = seq([target], 3, 3).map((e) => ({ ...e, label: IV_SHORT[iv] }));
+  const events = seq([target], 1).map((e) => ({ ...e, label: IV_SHORT[iv] }));
   const tonic = tonicFor({ min: target, max: target }, ctx);
   if (tonic == null) return null;
   return mkEx(def, {
-    tonic, events, bpm: 60, span: { min: target, max: target }, cueBeats: 1.5,
+    tonic, events, bpm: bpmFor(stage), span: { min: target, max: target }, cueBeats: 1.5,
     prompt: `${IV[iv].name} ${DIR_NAME[dir]} от ${noteName(tonic)}`, sub: 'Услышишь опорную ноту — спой вторую.',
   });
 }
@@ -197,7 +197,7 @@ function singDegree(def, stage, ctx) {
     if (tonic == null) continue;
     const label = DEG_LABEL[base];
     return mkEx(def, {
-      tonic, events: seq([t], 3, 3).map((e) => ({ ...e, label })), bpm: 60, span: { min: t, max: t }, cueBeats: 1.5, drone: 0,
+      tonic, events: seq([t], 1).map((e) => ({ ...e, label })), bpm: bpmFor(stage), span: { min: t, max: t }, cueBeats: 1.5, drone: 0,
       prompt: `Спой ступень ${label} (${CTX_NAME[c]}) от тоники ${noteName(tonic)}`,
       sub: t < 0 ? 'Ниже тоники.' : 'Выше тоники.',
     });
@@ -344,9 +344,9 @@ function singTone(def, stage, ctx) {
     const R = tonicFor({ min: t, max: t }, ctx);
     if (R == null) continue;
     return mkEx(def, {
-      tonic: R, events: seq([t], 3, 3), bpm: 60, span: { min: t, max: t }, cueBeats: 1.5,
+      tonic: R, events: seq([t], 1), bpm: bpmFor(stage), span: { min: t, max: t }, cueBeats: 1.5,
       drone: bassOf(R) - R, droneAlways: true,
-      backing: [{ midis: voicing(R, type), start: 0, beats: 3 }], // сам аккорд — подсказка стадий 1–2
+      backing: [{ midis: voicing(R, type), start: 0, beats: 1 }], // сам аккорд — подсказка стадий 1–2
       prompt: `Над басом ${pcName(R)} спой ${TONE_NAME[tone]} аккорда ${pcName(R)}${CHORDS[type].sym}`,
       sub: 'Бас звучит всё время.',
     });
@@ -355,9 +355,9 @@ function singTone(def, stage, ctx) {
 }
 
 const PROGS = {
-  IVviIV: { name: 'I–V–vi–IV', roots: [0, 7, 9, 5], types: ['maj', 'maj', 'min', 'maj'], beats: 4, bpm: 80 },
-  iiVI: { name: 'ii–V–I', roots: [2, 7, 0], types: ['m7', 'dom7', 'maj7'], beats: 4, bpm: 80 },
-  blues: { name: '12-тактовый блюз', roots: [0, 0, 0, 0, 5, 5, 0, 0, 7, 5, 0, 7], types: Array(12).fill('dom7'), beats: 2, bpm: 90 },
+  IVviIV: { name: 'I–V–vi–IV', roots: [0, 7, 9, 5], types: ['maj', 'maj', 'min', 'maj'], beats: 4 },
+  iiVI: { name: 'ii–V–I', roots: [2, 7, 0], types: ['m7', 'dom7', 'maj7'], beats: 4 },
+  blues: { name: '12-тактовый блюз', roots: [0, 0, 0, 0, 5, 5, 0, 0, 7, 5, 0, 7], types: Array(12).fill('dom7'), beats: 2 },
 };
 function singRoots(def, stage, ctx) {
   const P = PROGS[def.params.prog];
@@ -372,7 +372,7 @@ function singRoots(def, stage, ctx) {
   const tonic = tonicFor(span, ctx);
   if (tonic == null) return null;
   return mkEx(def, {
-    tonic, events, bpm: P.bpm, span, cueBeats: 2,
+    tonic, events, bpm: P.beats * bpmFor(stage), span, cueBeats: 2, // каждый аккорд — длиной в одну «ноту» стадии
     backing: P.roots.map((r, i) => ({ midis: voicing(tonic + r, P.types[i], 0, 53), start: i * P.beats, beats: P.beats })),
     prompt: `Спой корни прогрессии ${P.name} в тональности ${pcName(tonic)}`,
     sub: P.roots.map((r) => ROMAN[[0, 2, 4, 5, 7, 9, 11].indexOf(r % 12)] || '').join(' – '),
@@ -382,14 +382,14 @@ function singRoots(def, stage, ctx) {
 function singGuide(def, stage, ctx) {
   const A = ctx.rng() < 0.5;
   const semis = A ? [5, 5, 4] : [0, -1, -1];
-  const events = seq(semis, 4, 4);
+  const events = seq(semis, 1);
   const span = spanOf(events);
   const tonic = tonicFor(span, ctx);
   if (tonic == null) return null;
   const roots = [2, 7, 0], types = ['m7', 'dom7', 'maj7'];
   return mkEx(def, {
-    tonic, events, bpm: 72, span, cueBeats: 2,
-    backing: roots.map((r, i) => ({ midis: voicing(tonic + r, types[i], 0, 53), start: i * 4, beats: 4 })),
+    tonic, events, bpm: bpmFor(stage), span, cueBeats: 2,
+    backing: roots.map((r, i) => ({ midis: voicing(tonic + r, types[i], 0, 53), start: i, beats: 1 })),
     prompt: `Гайд-тоны в ii–V–I (${pcName(tonic)}): ${A ? 'терция → септима → терция' : 'септима → терция → септима'}`,
     sub: 'Ведёшь голос по самым важным звукам аккордов.',
   });

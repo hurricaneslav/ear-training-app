@@ -66,9 +66,6 @@ export default function MusicRunner({ block, range, onDone, onSkip }) {
   return (
     <div>
       {note && <p className="muted" style={{ margin: '0 0 8px' }}>{note}</p>}
-      <p className="muted" style={{ margin: '0 0 8px' }}>
-        Мелодия «{item.name}» · {attempts} {attempts < 5 ? 'попытки' : 'попыток'}: в основном подпеваешь; в конце — один раз «фраза → повтор» и один раз по памяти.
-      </p>
       <TrainerSing block={{ ...block, skillId: null, title: item.name }} range={range} onDone={done} onSkip={onSkip}
         makeExercise={makeExercise} stages={MUSIC_STAGES} attempts={attempts} />
     </div>

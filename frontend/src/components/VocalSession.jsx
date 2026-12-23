@@ -409,19 +409,23 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
   return (
     <div className="screen">
       {!embedded && <button className="back-btn" onClick={() => { stopNow(); onBack(); }}>‹ К уровням</button>}
-      <h2>{title}</h2>
+      {!trainer && <h2>{title}</h2>}
       {practice && !trainer && (
         <p className="practice-badge">🎯 Практика — очки, звёзды и статистика не записываются</p>
       )}
+      {!trainer && (
       <p className="muted" style={{ marginBottom: 12 }}>
         {level.desc} · допуск ±{level.tol}¢ · {cfg.octave === 'exact' ? 'октава важна' : 'октава любая'} · {MODE_TEXT[cfg.testMode]}
       </p>
+      )}
 
       <div className="row" style={{ marginBottom: 10 }}>
         <button className="big-btn" style={{ marginTop: 0 }} disabled={busy} onClick={onListen}>🔊 {cfg.continuous ? 'Слушать по кругу' : 'Прослушать'}</button>
-        <button className="big-btn primary" style={{ marginTop: 0 }} disabled={busy} onClick={onTest}>
-          🎤 {cfg.continuous ? 'Старт серии' : 'Тест'}
-        </button>
+        {!(trainer && hideAgain) && (
+          <button className="big-btn primary" style={{ marginTop: 0 }} disabled={busy} onClick={onTest}>
+            {trainer && phase === 'result' ? againLabel : `🎤 ${cfg.continuous ? 'Старт серии' : 'Тест'}`}
+          </button>
+        )}
         {busy && phase !== 'listen' && seriesModeRef.current === 'test' && (
           <button className="big-btn" style={{ marginTop: 0, flex: '0 0 110px' }} onClick={onRestart}>↻ Заново</button>
         )}
@@ -500,7 +504,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
                 {result.partial && ' Это тренировка участка — в статистику не идёт.'}
                 {result.practice && !trainer && ' Режим практики — в статистику не идёт.'}
               </p>
-              {phase === 'result' && !hideAgain && (
+              {phase === 'result' && !trainer && (
                 <div className="row" style={{ marginTop: 10 }}>
                   <button className="big-btn" style={{ marginTop: 0 }} onClick={onTest}>{againLabel}</button>
                   {result.passed && hasNext && !embedded && !result.partial && !result.practice && (

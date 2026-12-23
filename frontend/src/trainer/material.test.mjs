@@ -113,7 +113,7 @@ test('ритм: синкопа и восьмые дают разные длит�
 
 test('арпеджио, лады, аккорды по ступеням, второй голос: ВСЕ ноты одной длины; длина ноты — параметр стадии', () => {
   const ids = SKILLS.filter((d) => ['mode', 'chord', 'chordDeg', 'echo', 'harm_voice2'].includes(d.family) && d.params.rhythm !== 'eighths' && d.params.rhythm !== 'syncopa').map((d) => d.id);
-  const want = { 1: 3.5, 2: 3.5, 3: 3.25, 4: 3, 5: 3 };
+  const want = { 1: 1.5, 2: 1.3, 3: 1.15, 4: 1.0, 5: 0.85 };
   let checked = 0;
   for (const id of ids) {
     const def = SKILLS.find((d) => d.id === id);
@@ -136,11 +136,11 @@ test('кадансовая фраза: удлинённая последняя �
   assert.deepEqual(a.map((e) => e.semi), b.map((e) => e.semi), 'опция меняет только длительность');
 });
 
-test('ритмические фразы: самая короткая нота (восьмая) не короче 1.5 с на любой стадии', () => {
+test('ритмические фразы: самая короткая нота (восьмая) не короче 0.4 с на любой стадии', () => {
   for (const st of [1, 3, 5]) {
     const ex = singExercise(SKILLS.find((d) => d.id === 'D:rhythm:syncopa'), st, { range: { lo: 40, hi: 72 }, rng: mkRng(9), states: {} });
     const mn = Math.min(...ex.events.map((e) => (e.beats * 60) / ex.bpm));
-    assert.ok(mn >= 1.5 - 1e-9, `ст.${st}: ${mn}`);
+    assert.ok(mn >= 0.4, `ст.${st}: ${mn}`);
   }
 });
 
@@ -149,6 +149,20 @@ test('септаккорды закрыты гейтом: ступени маж�
   for (const id of ['C:chord:maj7:root', 'C:chord:dom7:root', 'C:chord:m7:inv', 'C:bydeg:seventh:major', 'E:tone:7', 'E:roots:iiVI']) assert.ok(gated.includes(id), id);
   for (const id of ['C:chord:maj:root', 'C:bydeg:triad:major', 'E:tone:3', 'E:roots:IVviIV']) assert.ok(!gated.includes(id), id);
   assert.ok(SEVENTH_GATE.includes('D:echo:len5:major') && SEVENTH_GATE.filter((x) => x.startsWith('B:degree')).length === 7);
+});
+
+test('одиночные целевые ноты (интервал, ступень, тон над басом) и прогрессии тоже идут по шкале стадии, а не тянутся 3 с', () => {
+  const want = { 1: 1.5, 2: 1.3, 3: 1.15, 4: 1.0, 5: 0.85 };
+  let checked = 0;
+  for (const def of SKILLS.filter((d) => ['interval', 'degree', 'tone', 'roots', 'guide'].includes(d.family))) {
+    for (let st = 1; st <= 5; st++) {
+      const ex = singExercise(def, st, { range: { lo: 40, hi: 72 }, rng: mkRng(st + 11), states: {} });
+      if (!ex) continue;
+      ex.events.forEach((e) => assert.ok(Math.abs((e.beats * 60) / ex.bpm - want[st]) < 1e-9, `${def.id} ст.${st}: ${(e.beats * 60) / ex.bpm}`));
+      checked++;
+    }
+  }
+  assert.ok(checked > 80, 'проверено: ' + checked);
 });
 
 console.log(`\n${n} тестов прошло`);

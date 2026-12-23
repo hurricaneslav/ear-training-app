@@ -10,7 +10,7 @@ import { setMasterVolume, stopAllSounds } from '../audio/synth.js';
 const TEMPO_KEY = 'trainer_tempo';
 const loadTempo = () => { try { const v = Number(localStorage.getItem(TEMPO_KEY)); return v >= 50 && v <= 150 ? v : 100; } catch (e) { return 100; } };
 
-// Блок пения в «Тренировке дня». Это ТОТ ЖЕ экран, что в разделе «Вокал» (VocalSession): клавиатура, блоки нот,
+// МЕЛОДИИ в «Тренировке дня» (музыкальный блок). Это ТОТ ЖЕ экран, что в разделе «Вокал» (VocalSession): клавиатура, блоки нот,
 // красная линия голоса, микрофон открыт весь раунд — и пока звучит подсказка, ты уже можешь петь и видеть свой голос.
 // Здесь только то, что нужно блоку: число попыток, новое упражнение на каждую попытку, результат в навык.
 // Для музыкального блока (MusicRunner) навыка нет: упражнение строит makeExercise(stage, ctx), стадии — stages[i].
@@ -72,6 +72,7 @@ export default function TrainerSing({ block, states, range, onDone, onSkip, make
   };
 
   const finished = results.length >= total;
+  useEffect(() => { if (finished) window.scrollTo({ top: 0, behavior: 'smooth' }); }, [finished]); // «Дальше» — сразу перед глазами
   const finish = () => {
     const mean = results.reduce((a, b) => a + b, 0) / Math.max(1, results.length);
     onDone([{ skillId: block.skillId, results }], { text: `${block.kind === 'music' ? 'Музыкальный блок' : 'Прошлый блок'}: ${Math.round(mean * 100)}%` });
@@ -90,28 +91,27 @@ export default function TrainerSing({ block, states, range, onDone, onSkip, make
   const sessionCfg = { ...cfg, tonic: cur.tonic, tempo, continuous: false, testMode: modeOv || modeForStage(cur.stage) };
   return (
     <div>
-      <p className="muted" style={{ margin: '0 0 6px' }}>
-        {finished ? `Все ${total} попыток сделаны` : `Попытка ${idx + 1} из ${total}`} · опора {cur.stage}: {STAGE_NAME[cur.stage - 1]}
+      {/* главное — наверху: переход дальше, счётчик попыток; настройки экрана — на своём месте ниже */}
+      {finished && <button className="big-btn primary" style={{ marginTop: 0 }} onClick={finish}>Дальше ›</button>}
+      <p className="muted" style={{ margin: '6px 0' }}>
+        {finished ? `Все ${total} попыток сделаны` : `Попытка ${idx + 1} из ${total}`} · {STAGE_NAME[cur.stage - 1]}
+        {results.length > 0 ? ` · прошлая: ${Math.round(results[results.length - 1] * 100)}%` : ''}
       </p>
-      <VocalSession
-        level={cur.level} cfg={sessionCfg} onCfg={onCfg} practice embedded trainer
-        againLabel="Следующая попытка ›" hideAgain={finished} onRoundDone={onRound}
-      />
-      {silent > 0 && !finished && (
-        <p className="vocal-error" style={{ marginTop: 10 }}>
-          Микрофон не услышал голоса — эта попытка не засчитана.{silent > 1 ? ' Проверь доступ к микрофону и чувствительность справа (можно поставить «Максимальная»).' : ' Нажми «Тест» ещё раз.'}
+      {!finished && (
+        <p style={{ margin: '0 0 4px' }}>
+          {results.length >= 3 && <button className="link-btn" style={{ marginRight: 16 }} onClick={finish}>закончить блок</button>}
+          <button className="link-btn" onClick={onSkip}>другая мелодия / упражнение</button>
         </p>
       )}
-      <div className="row" style={{ marginTop: 12 }}>
-        {finished
-          ? <button className="big-btn primary" style={{ marginTop: 0 }} onClick={finish}>Дальше ›</button>
-          : (
-            <>
-              {results.length >= 3 && <button className="big-btn" style={{ marginTop: 0 }} onClick={finish}>Закончить блок</button>}
-              <button className="big-btn" style={{ marginTop: 0 }} onClick={onSkip}>Другое упражнение</button>
-            </>
-          )}
-      </div>
+      {silent > 0 && !finished && (
+        <p className="vocal-error">
+          Микрофон не услышал голоса — эта попытка не засчитана.{silent > 1 ? ' Проверь доступ к микрофону и чувствительность в настройках.' : ' Нажми «Тест» ещё раз.'}
+        </p>
+      )}
+      <VocalSession
+        level={cur.level} cfg={sessionCfg} onCfg={onCfg} practice embedded trainer
+        againLabel="🎤 Следующая попытка ›" hideAgain={finished} onRoundDone={onRound}
+      />
     </div>
   );
 }

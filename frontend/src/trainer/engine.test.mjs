@@ -61,16 +61,6 @@ test('повышение со стадии 2 и выше — как раньше
   assert.equal(r.state.stage, 3);
 });
 
-test('пение: четыре моторных упражнения (attack, dynamics, siren, range) приостановлены; hold и всё остальное поётся', () => {
-  const st = {};
-  SKILLS.forEach((d) => { st[d.id] = { ...newState(d.id, true), stage: 5 }; });
-  SKILLS.filter((d) => d.family === 'motor').forEach((d) => {
-    const mods = modalitiesFor(d, st[d.id], { mic: true, range: { lo: 40, hi: 72 } });
-    if (['attack', 'dynamics', 'siren', 'range'].includes(d.params.kind)) assert.ok(!mods.includes('sing'), d.id);
-    else assert.ok(mods.includes('sing'), d.id);
-  });
-});
-
 test('понижение: <55% в окне из 6 → стадия −1, завтра, сегодня не повторять', () => {
   const def = SKILL_BY_ID['A:interval:P8:up'];
   const r = applyResults({ ...newState(def.id, true), stage: 3 }, def, [1, 0, 0, 1, 0, 0], { sessionId: 's', today: TODAY });

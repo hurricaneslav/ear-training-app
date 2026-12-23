@@ -13,6 +13,7 @@ import './index.css';
 // screen: 'home' | 'practice' | 'vocal' | 'achievements' | 'trainer'
 export default function App() {
   const [screen, setScreen] = useState('home');
+  const [trainerWide, setTrainerWide] = useState(false); // на компьютере экраны пения тренера — во всю ширину, как «Вокал»
   // Все данные (серия, тренер, вокал, мелодии) приходят одним запросом при открытии и лежат в общем кэше.
   const data = useSyncExternalStore(subscribe, getData);
   const loading = useSyncExternalStore(subscribe, isLoading);
@@ -44,7 +45,7 @@ export default function App() {
   const states = data ? peekStates() : null;
 
   return (
-    <div className={`app ${screen === 'vocal' ? 'wide' : ''}`}>
+    <div className={`app ${screen === 'vocal' || (screen === 'trainer' && trainerWide) ? 'wide' : ''}`}>
       {screen === 'home' && (
         <div className="screen">
           <h1 style={{ marginBottom: 14 }}>Музыкальные упражнения</h1>
@@ -75,7 +76,7 @@ export default function App() {
 
       {screen === 'vocal' && <Vocal onBack={() => setScreen('home')} />}
 
-      {screen === 'trainer' && <Trainer onBack={() => setScreen('home')} />}
+      {screen === 'trainer' && <Trainer onBack={() => setScreen('home')} onWide={setTrainerWide} />}
 
       {screen === 'achievements' && <Achievements streak={streak} onBack={() => setScreen('home')} />}
     </div>

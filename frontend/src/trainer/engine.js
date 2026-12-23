@@ -2,7 +2,6 @@
 // генератор плана. Без UI и без обращений к серверу — всё чистые функции (проверяются в engine.test.mjs).
 import { SKILLS, SKILL_BY_ID, hasHear, hasSing, READY_MASTERY, gateOpen } from './skills.js';
 import { singFeasible } from './material.js';
-import { isPausedSkill } from './session.js';
 import { DEFAULT_RANGE } from './range.js';
 import { pickMusic, musicBlock, musicKey } from './music.js';
 
@@ -241,7 +240,7 @@ export function priorityOf(sk, def, today) {
 export function modalitiesFor(def, sk, opts) {
   const out = [];
   if (hasHear(def)) out.push('hear');
-  if (hasSing(def) && !isPausedSkill(def) && opts.mic && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
+  if (hasSing(def) && opts.mic && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
   return out;
 }
 

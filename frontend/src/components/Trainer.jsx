@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import HearRunner from './HearRunner.jsx';
-import TrainerSing from './TrainerSing.jsx';
+import SingRunner from './SingRunner.jsx';
 import MusicRunner from './MusicRunner.jsx';
 import EntryTest from './EntryTest.jsx';
 import { api, warmUp } from '../api.js';
@@ -15,7 +15,6 @@ import {
   CFG, buildPlan, buildControlPlan, nextBlocks, replaceBlock, applyBlock, refreshUnlocks, toApi, newState, isReady,
 } from '../trainer/engine.js';
 import { SKILLS, SKILL_BY_ID, TRACK_NAME, gateOpen, gateMissing } from '../trainer/skills.js';
-import { isPausedSkill } from '../trainer/session.js';
 import { singFeasible } from '../trainer/material.js';
 import { noteName } from '../trainer/theory.js';
 import { STAGE_NAME } from '../trainer/singPlan.js';
@@ -30,7 +29,7 @@ const blockTitle = (b) => `${b.kind === 'music' ? '🎵' : b.modality === 'sing'
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const nowMin = () => Date.now() / 60000;
 
-export default function Trainer({ onBack }) {
+export default function Trainer({ onBack, onWide }) {
   const [phase, setPhase] = useState('loading'); // loading | error | home | intro | run | summary | entry | map
   const [states, setLocal] = useState(null);
   const [plan, setPlan] = useState(null);
@@ -168,6 +167,10 @@ export default function Trainer({ onBack }) {
   };
 
   // ---------------- экраны ----------------
+  // идёт блок пения — просим приложение растянуться на всю ширину (на телефоне это ничего не меняет)
+  const singing = phase === 'run' && !!(plan && plan.blocks[idx] && plan.blocks[idx].modality === 'sing');
+  useEffect(() => { if (onWide) onWide(singing); return () => { if (onWide) onWide(false); }; }, [singing, onWide]);
+
   if (phase === 'loading') return <div className="screen"><button className="back-btn" onClick={onBack}>‹ Назад</button><p className="muted">Подбираю тренировку…</p></div>;
   if (phase === 'error') {
     return (
@@ -290,7 +293,7 @@ export default function Trainer({ onBack }) {
         {block.focus && <p className="muted" style={{ marginTop: 4 }}>Различаешь {block.focus.a} и {block.focus.b} — их ты путал чаще всего.</p>}
         {lastBlock && <p className="muted" style={{ marginTop: 4 }}>{lastBlock}</p>}
         {block.modality === 'hear' && isIOS() && <p className="ios-sound-hint">🔇 Если звука нет — проверь переключатель звонка сбоку iPhone.</p>}
-        {block.modality === 'sing' && <p className="muted" style={{ marginTop: 4 }}>Нужны наушники и микрофон. Экран такой же, как в «Вокале»: нажми «🎤 Тест» — микрофон включается сразу, голос видно, даже пока звучит подсказка.</p>}
+        {block.modality === 'sing' && <p className="muted" style={{ marginTop: 4 }}>Нужны наушники и микрофон. Микрофон включится сразу — можно проверить голос до «Спеть» и пока звучит подсказка.</p>}
         <button className="big-btn primary" style={{ marginTop: 16 }} onClick={() => { unlockAudioContext(); setPhase('run'); }}>Поехали</button>
         <button className="big-btn" onClick={skipBlock}>Другое</button>
       </div>
@@ -305,7 +308,7 @@ export default function Trainer({ onBack }) {
         ? <MusicRunner key={`${idx}:${block.skillId}:${block.music.levelId || block.music.libId || block.music.melodyId}`} block={block} range={range} onDone={blockDone} onSkip={skipBlock} />
         : block.modality === 'hear'
           ? <HearRunner key={`${idx}:${block.skillId}`} block={block} states={states} focus={block.focus} onDone={blockDone} />
-          : <TrainerSing key={`${idx}:${block.skillId}`} block={block} states={states} range={range} onDone={blockDone} onSkip={skipBlock} />}
+          : <SingRunner key={`${idx}:${block.skillId}`} block={block} states={states} range={range} onDone={blockDone} onSkip={skipBlock} onRangeUpdate={onRangeUpdate} />}
     </div>
   );
 }
@@ -328,13 +331,11 @@ function SkillMap({ states, range, mic, onBack }) {
             const missing = unlocked ? null : s.requires.map((r) => SKILL_BY_ID[r]).find((d) => !isReady(states[d.id], d));
             const noRange = unlocked && s.modalities.length === 1 && s.modalities[0] === 'sing' && !singFeasible(s, range);
             const gated = s.gated && !gateOpen(states);
-            const paused = isPausedSkill(s);
             return (
               <div key={s.id} className="skill-row" style={{ opacity: unlocked && !gated ? 1 : 0.45 }}>
                 <span className="skill-title">{unlocked && !gated ? '' : '🔒 '}{s.title}</span>
                 <span className="muted skill-meta">
-                  {paused ? 'приостановлено — нет экрана в общем интерфейсе пения'
-                    : gated ? `ждёт: ${gateMissing(states).length ? gateMissing(states)[0].title : '—'} (септаккорды — после ступеней и фраз)`
+                  {gated ? `ждёт: ${gateMissing(states).length ? gateMissing(states)[0].title : '—'} (септаккорды — после ступеней и фраз)`
                     : unlocked ? `ст.${sk.stage} · ${pct(sk.mastery)}${isReady(sk, s) ? ' ✓' : ''}${noRange ? ' · нужен диапазон шире' : ''}` : `нужно: ${missing ? missing.title : '—'}`}
                 </span>
               </div>

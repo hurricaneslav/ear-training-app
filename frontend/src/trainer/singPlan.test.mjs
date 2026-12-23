@@ -55,7 +55,7 @@ test('эхо-фразы: на стадии 3+ фраза проигрывает�
 
 test('гармония: бас звучит всегда (droneAlways), мелодия второго голоса — тоже', () => {
   const tone = get('E:tone:3', 5), pt = planAttempt(tone, 5);
-  assert.ok(voices(pt).includes('drone'));
+  assert.ok(voices(pt).includes('bass'), 'бас задания — отдельный голос, не глушится ползунком бурдона');
   const v2 = get('E:voice2:third', 5), pv = planAttempt(v2, 5);
   assert.ok(voices(pv).includes('backing'));
   const roots = get('E:roots:iiVI', 5), pr = planAttempt(roots, 5);
@@ -84,15 +84,23 @@ test('сирена: траектория в секундах, диапазон �
   assert.ok(p.path[1].t > p.path[0].t && p.path[1].midi > p.path[0].midi);
 });
 
-test('счёт «раз-два» и запас на вступление: со 2-й стадии есть щелчки перед пением и выравнивание по твоему вступлению', () => {
-  const ex2 = get('A:interval:M3:up', 2), p2 = planAttempt(ex2, 2);
+test('счёт «раз-два»: со 2-й стадии есть щелчки перед пением; подгонки начала под вступление нет — ноты стоят на своих местах', () => {
+  const p2 = planAttempt(get('A:interval:M3:up', 2), 2);
   assert.equal(p2.clicks.length, 2);
   assert.ok(p2.clicks[0] < p2.clicks[1] && p2.clicks[1] < p2.singStart && p2.clicks[0] > p2.listenEnd, 'щелчки в тишине между звучанием и пением');
-  assert.ok(p2.align && p2.end > p2.singEnd + 2, 'запас на позднее вступление');
-  assert.ok(p2.searchFrom > p2.listenEnd);
-  const p1 = planAttempt(get('A:interval:M3:up', 1), 1);
-  assert.equal(p1.clicks.length, 0); assert.equal(p1.align, false);   // «подпеваю» — привязка к звуку, без выравнивания
-  for (const st of [2, 3, 4, 5]) assert.ok(planAttempt(get('B:degree:5:major', st), st).align);
+  for (const st of [1, 2, 3, 4, 5]) {
+    const p = planAttempt(get('B:degree:5:major', st), st);
+    assert.ok(!p.align && Math.abs(p.notes[0].start - p.singStart) < 1e-9, 'первая нота начинается ровно с окном «пой»');
+    assert.ok(Math.abs(p.end - p.singEnd - 0.6) < 1e-9);
+  }
+  assert.equal(planAttempt(get('A:interval:M3:up', 1), 1).clicks.length, 0);
+});
+
+test('бас, над которым поётся задание (тон над басом), — отдельный голос «bass», а не украшение «drone»', () => {
+  const tone = planAttempt(get('E:tone:3', 1), 1).sounds.map((x) => x.voice);
+  assert.ok(tone.includes('bass') && !tone.includes('drone'), tone.join());
+  const deg = planAttempt(get('B:degree:5:major', 1), 1).sounds.map((x) => x.voice);
+  assert.ok(deg.includes('drone') && !deg.includes('bass'), deg.join());
 });
 
 test('калибровка шума: на первой попытке до звука есть тишина ≥0.6 с', () => {
