@@ -104,6 +104,8 @@ DDL = [
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (user_id, skill_id)
             )""",
+    # стадия голоса — отдельно от стадии слуха (JSON: vs, vr, vn, vl)
+    "ALTER TABLE skill_state ADD COLUMN IF NOT EXISTS voice TEXT NOT NULL DEFAULT '{}'",
     """CREATE TABLE IF NOT EXISTS session_log (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
@@ -694,6 +696,13 @@ async def get_activity(user_id: int, today: str):
 # В ответах короткие ключи: id, st(age), ms (mastery), bx (box), du (due), at (attempts),
 # rc (recent), ss (stage_sessions), ls (last_session), ch (changed), cf (confusions), un (unlocked).
 
+class VoiceState(BaseModel):
+    vs: int = Field(ge=1, le=5)
+    vr: List[float] = Field(default_factory=list, max_length=20)
+    vn: int = Field(ge=0, le=100, default=0)
+    vl: Optional[str] = Field(default=None, max_length=64)
+
+
 class SkillIn(BaseModel):
     id: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9:_.\-]+$")
     st: int = Field(ge=1, le=5)
@@ -707,6 +716,7 @@ class SkillIn(BaseModel):
     ch: Optional[str] = None
     cf: Dict[str, int] = Field(default_factory=dict, max_length=40)
     un: bool = False
+    vo: Optional[VoiceState] = None  # старый клиент не присылает — тогда в базе остаётся как было
 
 
 class SkillsPayload(BaseModel):
@@ -739,17 +749,19 @@ async def _upsert_skills(conn, user_id: int, skills: List[SkillIn], overwrite: b
         await conn.execute(
             """
             INSERT INTO skill_state (user_id, skill_id, stage, mastery, box, due_at, attempts, recent,
-                                     stage_sessions, last_session, changed_at, confusions, unlocked, updated_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now())
+                                     stage_sessions, last_session, changed_at, confusions, unlocked, voice, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now())
             """ + ("""
             ON CONFLICT (user_id, skill_id) DO UPDATE SET
                 stage = EXCLUDED.stage, mastery = EXCLUDED.mastery, box = EXCLUDED.box, due_at = EXCLUDED.due_at,
                 attempts = EXCLUDED.attempts, recent = EXCLUDED.recent, stage_sessions = EXCLUDED.stage_sessions,
                 last_session = EXCLUDED.last_session, changed_at = EXCLUDED.changed_at,
-                confusions = EXCLUDED.confusions, unlocked = EXCLUDED.unlocked, updated_at = now()
+                confusions = EXCLUDED.confusions, unlocked = EXCLUDED.unlocked, updated_at = now(),
+                voice = CASE WHEN EXCLUDED.voice = '{}' THEN skill_state.voice ELSE EXCLUDED.voice END
             """ if overwrite else "ON CONFLICT (user_id, skill_id) DO NOTHING"),
             user_id, sk.id, sk.st, sk.ms, sk.bx, _opt_date(sk.du), sk.at, json.dumps(sk.rc),
             sk.ss, sk.ls, _opt_date(sk.ch), json.dumps(sk.cf), sk.un,
+            json.dumps(dict(sk.vo)) if sk.vo else "{}",
         )
 
 
@@ -758,7 +770,7 @@ async def trainer_state(user_id: int):
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT skill_id, stage, mastery, box, due_at, attempts, recent, stage_sessions, last_session, "
-            "changed_at, confusions, unlocked FROM skill_state WHERE user_id = $1", user_id)
+            "changed_at, confusions, unlocked, voice FROM skill_state WHERE user_id = $1", user_id)
     async with pool.acquire() as conn:
         meta = await conn.fetchrow(
             "SELECT voice_lo, voice_hi, last_control_sessions FROM trainer_meta WHERE user_id = $1", user_id)
@@ -774,7 +786,7 @@ async def trainer_state(user_id: int):
         "du": r["due_at"].isoformat() if r["due_at"] else None, "at": r["attempts"],
         "rc": json.loads(r["recent"]), "ss": r["stage_sessions"], "ls": r["last_session"],
         "ch": r["changed_at"].isoformat() if r["changed_at"] else None,
-        "cf": json.loads(r["confusions"]), "un": r["unlocked"],
+        "cf": json.loads(r["confusions"]), "un": r["unlocked"], "vo": json.loads(r["voice"]),
     } for r in rows]}
 
 

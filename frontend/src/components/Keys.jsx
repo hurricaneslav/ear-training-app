@@ -3,7 +3,7 @@
 import { isBlackKey, midiName } from '../audio/pitch.js';
 
 const W = 24;
-export default function Keys({ keys, other }) {
+export default function Keys({ keys, other, lit }) {
   const label = new Map(keys.map((k) => [k.m, k.t]));
   const theirs = other && new Set(other.map((k) => k.m));
   const lo = Math.floor(Math.min(...label.keys()) / 12) * 12;
@@ -14,7 +14,7 @@ export default function Keys({ keys, other }) {
     if (isBlackKey(m)) black.push({ m, x: x - 7, w: 14, h: 52 });
     else { white.push({ m, x, w: W - 1, h: 84 }); x += W; }
   }
-  const color = (m) => (!label.has(m) ? (isBlackKey(m) ? '#222' : '#e8e8e8') : theirs && !theirs.has(m) ? '#eab308' : '#2f7bff');
+  const color = (m) => (m === lit ? '#ff4d6d' : !label.has(m) ? (isBlackKey(m) ? '#222' : '#e8e8e8') : theirs && !theirs.has(m) ? '#eab308' : '#2f7bff');
   const notes = [...label.keys()].sort((a, b) => a - b).map((m) => midiName(m).replace(/-?\d+$/, ''));
   return (
     <>

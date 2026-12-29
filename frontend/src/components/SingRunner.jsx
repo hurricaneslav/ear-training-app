@@ -10,6 +10,9 @@ import { singExercise } from '../trainer/material.js';
 import { planAttempt, STAGE_NAME } from '../trainer/singPlan.js';
 import { evalNotes, evalHold, evalAttack, evalDynamics, evalSiren, evalRange, voicedSeconds } from '../trainer/evaluate.js';
 import { noteName } from '../trainer/theory.js';
+import Keys from './Keys.jsx';
+import { cadence } from '../trainer/material.js';
+import { degName, MODES } from '../trainer/theory.js';
 import { markActivity } from '../streak.js';
 
 const ATTEMPTS = { hold: 3, attack: 4, dynamics: 3, siren: 3, range: 2 };
@@ -57,9 +60,9 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
   if (!micRef.current) micRef.current = new MicTracker();
 
   const newExercise = (i = 0) => {
-    const ctx = { range, states, rng: Math.random, fixedTonic: stage >= 5 ? fixedTonicRef.current : null, avoid: prevTonicRef.current != null ? [prevTonicRef.current] : [] };
+    const ctx = { range, states, rng: Math.random, fixedTonic: fixedTonicRef.current /* одна тональность на весь блок */, avoid: prevTonicRef.current != null ? [prevTonicRef.current] : [] };
     const e = singExercise(def, stage, ctx);
-    if (e && stage >= 5 && fixedTonicRef.current == null) fixedTonicRef.current = e.tonic;
+    if (e && fixedTonicRef.current == null) fixedTonicRef.current = e.tonic;
     exRef.current = e; setEx(e); setGen(true);
     planRef.current = e ? planAttempt(e, stage, { firstAttempt: i === 0, tonicChanged: prevTonicRef.current != null && prevTonicRef.current !== e.tonic }) : null;
     runRef.current = { frames: [], final: false, results: null };
@@ -235,12 +238,33 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
     if (patch.volume != null) setMasterVolume(volToGain(patch.volume));
   };
 
+  // ---------- настроиться и послушать (до и после попытки, в оценку не идёт) ----------
+  const [lit, setLit] = useState(null);
+  const litRef = useRef([]);
+  const hush = () => { litRef.current.forEach(clearTimeout); litRef.current = []; setLit(null); stopAllSounds(); };
+  const tonal = def.family === 'degree' || def.family === 'mode';
+  const demo = async (tune) => {
+    const e = exRef.current;
+    hush(); unlockAudioContext();
+    const ctx = await ensureAudioRunning();
+    const t0 = ctx.currentTime + 0.05;
+    const minor = def.params.ctx === 'minor' || (def.family === 'mode' && MODES[def.params.mode].semis.includes(3));
+    const list = !tune ? e.events.map((n, i) => ({ midis: [e.tonic + n.semi], start: i * 0.7, dur: 0.65 }))
+      : tonal ? cadence(e.tonic, minor) : [{ midis: [e.tonic], start: 0, dur: 1.5 }];
+    list.forEach((s) => {
+      s.midis.forEach((m) => INSTRUMENTS.piano.play(midiToFreq(m), t0 + s.start, s.dur));
+      if (!tune) litRef.current.push(setTimeout(() => setLit(s.midis[0]), s.start * 1000));
+    });
+    if (!tune) litRef.current.push(setTimeout(() => setLit(null), list.length * 700));
+  };
+  useEffect(() => () => litRef.current.forEach(clearTimeout), []);
+
   // ---------- попытка ----------
   const begin = async () => {
     if (busyRef.current) return; // защита от двойного нажатия
     const e = exRef.current, plan = planRef.current;
     if (!e || !plan) return;
-    busyRef.current = true; setStarting(true);
+    busyRef.current = true; setStarting(true); hush();
     unlockAudioContext(); stopAllSounds(); setError('');
     const mic = micRef.current;
     const ok = (mic.analyser && mic.isLive()) || await openMic(); // поток мог оборваться (звонок, смена наушников)
@@ -284,10 +308,11 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
   const retry = () => { newExercise(idx); setPhase('ready'); };
 
   const next = () => {
+    hush();
     if (idx + 1 >= total) {
       const rs = resultsRef.current;
       const mean = rs.reduce((a, b) => a + b, 0) / Math.max(1, rs.length);
-      onDone([{ skillId: block.skillId, results: rs }], { text: `Прошлый блок: ${Math.round(mean * 100)}%` });
+      onDone([{ skillId: block.skillId, results: rs, voice: true }], { text: `Прошлый блок: ${Math.round(mean * 100)}%` });
       return;
     }
     newExercise(idx + 1); // следующее упражнение готово сразу: подсказка и цель не отстают от кнопки «Спеть»
@@ -354,6 +379,17 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
         )}
       </div>
 
+      {ex && ex.scoring.kind === 'notes' && (phase === 'ready' || phase === 'result') && (
+        <div className="card review">
+          {phase === 'ready' && <button className="pill" onClick={() => demo(true)}>▶ настроиться</button>}{' '}
+          {(phase === 'result' || stage <= 3) && (
+            <>
+              <button className="pill" onClick={() => demo(false)}>▶ послушать</button>
+              <Keys lit={lit} keys={ex.events.map((n) => ({ m: ex.tonic + n.semi, t: n.label || degName(n.semi) }))} />
+            </>
+          )}
+        </div>
+      )}
       <canvas ref={cvRef} className="sing-canvas" />
       <div className="mic-meter">
         <span>🎤</span>

@@ -73,7 +73,7 @@ export default function HearRunner({ block, states, focus, onDone, makeTrials, o
     if (ok) setScore((s) => s + 1);
     wrongRowRef.current = ok ? 0 : wrongRowRef.current + 1;
     if (trial.recorded && !simplified) {
-      const it = itemsRef.current[trial.skillId] || (itemsRef.current[trial.skillId] = { skillId: trial.skillId, results: [], confusions: {}, fast: getNoMic() });
+      const it = itemsRef.current[trial.skillId] || (itemsRef.current[trial.skillId] = { skillId: trial.skillId, results: [], confusions: {}, fast: getNoMic() || !(SKILL_BY_ID[trial.skillId] && SKILL_BY_ID[trial.skillId].modalities.includes('sing')) });
       it.results.push(value);
       if (!ok && !given) it.confusions[id] = (it.confusions[id] || 0) + 1;
     }
@@ -112,12 +112,13 @@ export default function HearRunner({ block, states, focus, onDone, makeTrials, o
         <button className="play-btn" onClick={play} disabled={!canReplay(stage) && !trial.seq}>{playing ? '♪' : '▶'}</button>
         <p className="muted">{canReplay(stage) ? 'Нажми, чтобы послушать ещё раз' : 'Слушаешь один раз — без повтора'}</p>
       </div>
-      <div className="section-title">{trial.seq ? 'Аккорды по порядку (первый дан)' : 'Что это?'}</div>
+      <div className="section-title">{trial.seq ? (trial.prompt || 'Аккорды по порядку (первый дан)') : 'Что это?'}</div>
       {trial.seq && (
         <div className="seq-row">
-          {[trial.first, ...trial.seq].map((x, i) => {
-            const v = i === 0 ? trial.first : seq[i - 1];
-            const cls = picked != null && i > 0 ? (v === x ? 'correct' : 'wrong') : '';
+          {(trial.first ? [trial.first, ...trial.seq] : trial.seq).map((x, i) => {
+            const given = trial.first ? i - 1 : i;
+            const v = given < 0 ? trial.first : seq[given];
+            const cls = picked != null && given >= 0 ? (v === x ? 'correct' : 'wrong') : '';
             return <span key={i} className={cls}>{v || '?'}</span>;
           })}
           <button className="pill" disabled={!seq.length || picked != null} onClick={() => setSeq(seq.slice(0, -1))}>⌫</button>
@@ -139,13 +140,14 @@ export default function HearRunner({ block, states, focus, onDone, makeTrials, o
             <div className="card review">
               <button className="pill" onClick={() => play(trial.sounds)}>▶ как было</button>{' '}
               {seq.some((x, i) => x !== trial.seq[i]) && <button className="pill" onClick={() => play(trial.playIds(seq))}>▶ твой вариант</button>}
+              {seq.some((x, i) => x !== trial.seq[i]) && <div style={{ marginTop: 8 }}>Верно: <b>{(trial.first ? [trial.first, ...trial.seq] : trial.seq).join('   ')}</b></div>}
               {trial.chords.map((c, i) => (
                 <div key={i} style={{ marginTop: 10 }}>
                   <div className="review-head">
                     <span><b>{c.label}</b>{i > 0 && seq[i - 1] !== trial.seq[i - 1] ? ` · ты: ${seq[i - 1]}` : ''}</span>
                     <button className="pill" onClick={() => play(c.sounds)}>▶</button>
                   </div>
-                  <Keys keys={c.keys} />
+                  {c.keys && <Keys keys={c.keys} />}
                 </div>
               ))}
             </div>

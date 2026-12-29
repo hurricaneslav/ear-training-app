@@ -53,19 +53,21 @@ export function diffDays(a, b) { // a − b в днях
 // ---------- состояние навыка ----------
 export const newState = (id, unlocked = false) => ({
   id, stage: 1, mastery: 0, box: 1, due: null, attempts: 0, recent: [],
-  stageSessions: 0, lastSession: null, changed: null, confusions: {}, unlocked,
+  stageSessions: 0, lastSession: null, vs: 1, vr: [], vn: 0, vl: null, changed: null, confusions: {}, unlocked,
 });
 
 export const toApi = (s) => ({
   id: s.id, st: s.stage, ms: Math.round(s.mastery * 10000) / 10000, bx: s.box, du: s.due, at: s.attempts,
   rc: s.recent, ss: s.stageSessions, ls: s.lastSession, ch: s.changed, cf: s.confusions, un: s.unlocked,
+  vo: { vs: s.vs || 1, vr: s.vr || [], vn: s.vn || 0, vl: s.vl || null },
 });
 export const fromApi = (r) => ({
   id: r.id, stage: r.st, mastery: r.ms, box: r.bx, due: r.du, attempts: r.at, recent: r.rc || [],
   stageSessions: r.ss || 0, lastSession: r.ls || null, changed: r.ch || null, confusions: r.cf || {}, unlocked: !!r.un,
+  vs: (r.vo && r.vo.vs) || Math.min(r.st, 2), vr: (r.vo && r.vo.vr) || [], vn: (r.vo && r.vo.vn) || 0, vl: (r.vo && r.vo.vl) || null,
 });
 
-export const isReady = (sk, def) => !!sk && sk.unlocked && sk.stage >= def.readyStage && sk.mastery >= CFG.READY_MASTERY;
+export const isReady = (sk, def) => !!sk && sk.unlocked && Math.max(sk.stage, sk.vs || 0) >= def.readyStage && sk.mastery >= CFG.READY_MASTERY;
 
 // Стартовый набор: открыты только «корни» цепочек
 export function initialStates() {
@@ -129,7 +131,15 @@ export function seedStates(intervalProgress = {}, vocalLevels = {}, today) {
 
 // ---------- результат блока ----------
 // results — число от 0 до 1 на попытку (для интервалов 0/1, для пения — доля попаданий в раунде)
-export function applyResults(sk, def, results, { sessionId, today, fast = false }) {
+export function applyResults(sk, def, results, ctx) {
+  // голосовой результат навыка, который есть и на слух, двигает только стадию голоса
+  if (!(ctx.voice && hasHear(def) && hasSing(def))) return applyStage(sk, def, results, ctx);
+  const view = { ...sk, stage: sk.vs || 1, recent: sk.vr || [], stageSessions: sk.vn || 0, lastSession: sk.vl || null };
+  const { state, events } = applyStage(view, def, results, ctx);
+  const { stage, recent, stageSessions, lastSession } = sk;
+  return { state: { ...state, stage, recent, stageSessions, lastSession, vs: state.stage, vr: state.recent, vn: state.stageSessions, vl: state.lastSession }, events };
+}
+function applyStage(sk, def, results, { sessionId, today, fast = false }) {
   const s = { ...sk, recent: [...sk.recent], confusions: { ...sk.confusions } };
   const events = [];
   if (!results.length) return { state: s, events };
@@ -180,7 +190,7 @@ export function applyBlock(states, items, ctx) {
     const def = SKILL_BY_ID[it.skillId];
     const sk = cur[it.skillId];
     if (!def || !sk || !it.results.length) continue;
-    const { state, events: ev } = applyResults(sk, def, it.results, { ...ctx, fast: !!it.fast });
+    const { state, events: ev } = applyResults(sk, def, it.results, { ...ctx, fast: !!it.fast, voice: !!it.voice });
     if (it.confusions) {
       Object.entries(it.confusions).forEach(([k, n]) => { state.confusions[k] = (state.confusions[k] || 0) + n; });
     }
@@ -241,12 +251,12 @@ export function priorityOf(sk, def, today) {
 export function modalitiesFor(def, sk, opts) {
   const out = [];
   if (hasHear(def)) out.push('hear');
-  if (hasSing(def) && opts.mic && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
+  if (hasSing(def) && opts.mic && (opts.mic !== 'melody' || ['degree', 'mode', 'echo'].includes(def.family)) && sk.stage >= def.singFrom && singFeasible(def, opts.range)) out.push('sing');
   return out;
 }
 
 const blockOf = (c, role, modality, extra = {}) => ({
-  skillId: c.def.id, track: c.def.track, family: c.def.family, modality, stage: c.sk.stage, role, title: c.def.title,
+  skillId: c.def.id, track: c.def.track, family: c.def.family, modality, stage: modality === 'sing' && hasHear(c.def) ? c.sk.vs || 1 : c.sk.stage, role, title: c.def.title,
   est: modality === 'hear' ? CFG.EST_MIN.hear : c.def.family === 'motor' ? 2 : CFG.EST_MIN.sing, ...extra,
 }); 
 
@@ -499,7 +509,7 @@ export function buildControlPlan({ states, today, range = DEFAULT_RANGE, mic = t
     const modality = chooseModality(c, pm, rng);
     pm = modality;
     seenTrack.add(c.def.track);
-    blocks.push({ ...blockOf(c, 'control', modality), stage: Math.max(4, c.sk.stage), control: true });
+    blocks.push({ ...blockOf(c, 'control', modality), stage: Math.max(4, blockOf(c, 'control', modality).stage), control: true });
   }
   return { mode: 'control', blocks, minutes: blocks.reduce((a, b) => a + b.est, 0), goal: 'контрольный срез без подсказок' };
 }

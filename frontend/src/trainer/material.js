@@ -197,8 +197,64 @@ function progChord(T, name) {
   const notes = pcs.map((pc) => T - 3 + ((pc + 3) % 12)); // все голоса в одной октаве — плавное голосоведение
   return { midis: [bass, ...notes], keys: [{ m: bass, t: DEG_LABEL[b] }, ...notes.map((m) => ({ m, t: DEG_LABEL[(((m - T) % 12) + 12) % 12] }))] };
 }
+// мелодический диктант: каденция, мелодия от тоники (первая нота дана)
+function hearDict(def, ctx, n) {
+  const { level } = def.params;
+  const [top, leap, len] = [[2, 1, 4], [4, 3, 4], [7, 4, 5]][level - 1];
+  const steps = [0, 2, 4, 5, 7, 9, 11, 12];
+  const lab = (i) => String((i % 7) + 1);
+  const options = Array.from({ length: Math.min(top + 1, 7) }, (_, i) => ({ id: lab(i), label: lab(i) }));
+  return Array.from({ length: n }, () => {
+    const T = ctx.root ?? rint(ctx.rng, 50, 57);
+    const line = [0];
+    while (line.length < len) {
+      const p = line[line.length - 1];
+      line.push(pick(ctx.rng, steps.map((_, i) => i).filter((i) => i <= top && i !== p && Math.abs(i - p) <= leap)));
+    }
+    const play = (list) => [...cadence(T, false), ...list.map((i, k) => ({ midis: [T + steps[i]], start: 3 + k * 0.7, dur: k === list.length - 1 ? 1.2 : 0.65 }))];
+    const keys = [...new Set(line)].map((i) => ({ m: T + steps[i], t: lab(i) }));
+    return {
+      seq: line.slice(1).map(lab), first: '1', options, sounds: play(line),
+      // введённую ступень ставим в октаву, ближайшую к предыдущей ноте
+      playIds: (given) => play(given.reduce((acc, id) => {
+        const p = acc[acc.length - 1];
+        const d = Number(id) - 1;
+        return [...acc, d === 0 && top === 7 && p > 3 ? 7 : d];
+      }, [0])),
+      prompt: 'Мелодия по порядку (первая нота дана)',
+      chords: [{ label: line.map(lab).join(' – '), keys, sounds: play(line).slice(4) }],
+      skillId: def.id, recorded: true,
+    };
+  });
+}
+
+// ритм: такт 4/4, на каждую долю выбираешь рисунок по шестнадцатым (● удар, · тишина)
+const CELLS = { '●···': 'четверть', '●·●·': 'две восьмые', '····': 'пауза', '··●·': 'слабая восьмая', '●·●●': 'восьмая + две', '●●●·': 'две + восьмая', '●●●●': 'шестнадцатые', '●··●': 'с точкой', '·●●●': 'пауза + три', '●●·●': 'синкопа' };
+function hearRhythm(def, ctx, n) {
+  const { level } = def.params;
+  const ids = Object.keys(CELLS).slice(0, [3, 6, 10][level - 1]);
+  const beat = level === 1 ? 0.85 : 0.8;
+  const hit = (m, start, dur) => ({ midis: [m], start, dur });
+  const play = (cells) => [
+    ...[0, 1, 2, 3].map((i) => hit(84, i * beat, 0.08)), // счёт
+    ...cells.flatMap((c, b) => [hit(48, (4 + b) * beat, 0.1),
+      ...[...c].flatMap((x, k) => (x === '●' ? [hit(72, (4 + b) * beat + (k * beat) / 4, 0.12)] : []))]),
+    hit(48, 8 * beat, 0.2),
+  ];
+  return Array.from({ length: n }, () => {
+    let cells;
+    do { cells = [0, 1, 2, 3].map(() => pick(ctx.rng, ids)); } while (cells.join('').split('●').length < 4);
+    return {
+      seq: cells, first: null, options: ids.map((id) => ({ id, label: id, hint: CELLS[id] })), sounds: play(cells), playIds: play,
+      prompt: 'Четыре доли по порядку (сначала счёт)', chords: [], skillId: def.id, recorded: true,
+    };
+  });
+}
+
 function hearProg(def, stage, ctx, n) {
   const { kind, level } = def.params;
+  if (kind === 'dict') return hearDict(def, ctx, n);
+  if (kind === 'rhythm') return hearRhythm(def, ctx, n);
   const pool = PROG_POOL[kind][level - 1];
   const idOf = (name) => (kind === 'bass' ? DEG_LABEL[bassPc(name)] : name);
   const byId = {};
@@ -258,12 +314,12 @@ const ladder = (stage, arr) => arr[Math.max(1, Math.min(5, stage)) - 1];
 function singInterval(def, stage, ctx) {
   const { iv, dir } = def.params;
   const target = dir === 'up' ? IV[iv].s : -IV[iv].s;
-  const events = seq([target], 1).map((e) => ({ ...e, label: IV_SHORT[iv] }));
-  const tonic = tonicFor({ min: target, max: target }, ctx);
+  const events = seq([0, target], 1).map((e, i) => ({ ...e, label: i ? IV_SHORT[iv] : '1', scored: i > 0 }));
+  const tonic = tonicFor({ min: Math.min(0, target), max: Math.max(0, target) }, ctx);
   if (tonic == null) return null;
   return mkEx(def, {
-    tonic, events, bpm: bpmFor(stage), span: { min: target, max: target }, cueBeats: 1.5,
-    prompt: `${IV[iv].name} ${DIR_NAME[dir]} от ${noteName(tonic)}`, sub: 'Услышишь опорную ноту — спой вторую.',
+    tonic, events, bpm: bpmFor(stage), span: { min: Math.min(0, target), max: Math.max(0, target) }, cueBeats: 1.5,
+    prompt: `${IV[iv].name} ${DIR_NAME[dir]} от ${noteName(tonic)}`, sub: 'Спой обе ноты: опорную и вторую.',
   });
 }
 
@@ -272,13 +328,16 @@ function singDegree(def, stage, ctx) {
   const base = DEGREES[c][d];
   const cands = base === 0 ? [0] : ctx.rng() < 0.4 ? [base - 12, base] : [base, base - 12];
   for (const t of cands) {
-    const tonic = tonicFor({ min: t, max: t }, ctx);
-    if (tonic == null) continue;
     const label = DEG_LABEL[base];
+    // не одна нота, а мотив: тоника → ступень → разрешение в тонику (первая нота не оценивается)
+    const line = [0, ...(base === 0 ? [0] : resolution(0, t, c === 'minor').map((x) => x.midis[0]))];
+    const span = { min: Math.min(...line), max: Math.max(...line) };
+    const home = tonicFor(span, ctx);
+    if (home == null) continue;
     return mkEx(def, {
-      tonic, events: seq([t], 1).map((e) => ({ ...e, label })), bpm: bpmFor(stage), span: { min: t, max: t }, cueBeats: 1.5, drone: 0,
-      prompt: `Спой ступень ${label} (${CTX_NAME[c]}) от тоники ${noteName(tonic)}`,
-      sub: t < 0 ? 'Ниже тоники.' : 'Выше тоники.',
+      tonic: home, events: seq(line, 1).map((e, i) => ({ ...e, label: degName(e.semi, c), scored: i > 0 })), bpm: bpmFor(stage), span, cueBeats: 1.5, drone: 0,
+      prompt: `${line.map((x) => degName(x, c)).join(' – ')} · ступень ${label} (${CTX_NAME[c]}), тоника ${noteName(home)}`,
+      sub: t < 0 ? 'Ступень ниже тоники.' : 'Ступень выше тоники.',
     });
   }
   return null;

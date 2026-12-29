@@ -11,9 +11,9 @@ import { STAGE_NAME } from '../trainer/singPlan.js';
 
 // Свободная практика по разделам: выбираешь раздел, по умолчанию берётся всё открытое, дальше бесконечный микс.
 // Прогресс навыков не меняется, день идёт в серию.
-const SECTIONS = { deg: 'Функциональный слух', prog: 'Прогрессии', bass: 'Бас', int: 'Интервалы', mode: 'Лады и гаммы', chord: 'Аккорды', D: 'Фразы', E: 'Гармония', F: 'Голос: моторика' };
+const SECTIONS = { deg: 'Функциональный слух', prog: 'Прогрессии', bass: 'Бас', dict: 'Диктант', rhythm: 'Ритм', int: 'Интервалы', mode: 'Лады и гаммы', chord: 'Аккорды', D: 'Фразы', E: 'Гармония', F: 'Голос: моторика' };
 const VOICE_ONLY = ['D', 'E', 'F'];
-const HEAR_ONLY = ['prog', 'bass'];
+const HEAR_ONLY = ['prog', 'bass', 'dict', 'rhythm'];
 
 // элементы раздела: { key, label, ids: [навыки], v: значение варианта ответа }
 function itemsOf(sec, f, modality) {
@@ -113,7 +113,7 @@ export default function Practice({ onBack }) {
           {!noMic && chip(modality === 'sing', '🎤 Голос', () => setModality('sing'))}
         </div>
         {Object.entries(SECTIONS).filter(([k]) => (modality === 'sing' ? !HEAR_ONLY.includes(k) : !VOICE_ONLY.includes(k))).map(([k, name]) => (
-          <button key={k} className="card-btn" onClick={() => { setSec(k); setOff(HEAR_ONLY.includes(k) ? new Set([`E:${k}:2`, `E:${k}:3`]) : null); setOpt((o) => ({ ...o, oneKey: k === 'deg' })); setF((x) => ({ ...x, kind: 'root' })); }}><span>{name}</span><span className="muted">›</span></button>
+          <button key={k} className="card-btn" onClick={() => { setSec(k); setOff(HEAR_ONLY.includes(k) ? new Set(SKILLS.filter((s) => s.params && s.params.kind === k && s.params.level > 1).map((s) => s.id)) : null); setOpt((o) => ({ ...o, oneKey: k === 'deg' })); setF((x) => ({ ...x, kind: 'root' })); }}><span>{name}</span><span className="muted">›</span></button>
         ))}
       </div>
     );

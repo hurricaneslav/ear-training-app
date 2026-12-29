@@ -15,9 +15,9 @@ const TODAY = '2026-12-11';
 const RANGE = { lo: 43, hi: 64 };
 const ready = (id, o = {}) => ({ ...newState(id, true), stage: 3, mastery: 0.8, attempts: 30, box: 3, due: addDays(TODAY, -1), ...o });
 
-test('каталог: 131 навык, корни — пять, нет циклов, всё достижимо', () => {
-  assert.equal(SKILLS.length, 131);
-  assert.deepEqual(Object.keys(initialStates()).sort(), ['A:interval:P8:up', 'B:degree:1:major', 'E:bass:1', 'E:prog:1', 'F:hold']);
+test('каталог: 137 навыков, корни — семь, нет циклов, всё достижимо', () => {
+  assert.equal(SKILLS.length, 137);
+  assert.deepEqual(Object.keys(initialStates()).sort(), ['A:interval:P8:up', 'B:degree:1:major', 'D:dict:1', 'D:rhythm:1', 'E:bass:1', 'E:prog:1', 'F:hold']);
   const open = new Set(Object.keys(initialStates())); let ch = true;
   while (ch) { ch = false; SKILLS.forEach((s) => { if (!open.has(s.id) && s.requires.every((r) => open.has(r))) { open.add(s.id); ch = true; } }); }
   assert.equal(open.size, SKILLS.length);
@@ -151,7 +151,7 @@ test('опытный: 6 блоков в порядке слотов, навык�
   assert.equal(new Set(skillBlocks(p).map((b) => b.skillId)).size, 6);
   assert.ok(p.minutes >= 12 && p.minutes <= 22, 'минут: ' + p.minutes);
   const firstMain = p.blocks.find((b) => b.role === 'main');
-  assert.ok(richStates()[firstMain.skillId].attempts > 0, 'первый основной блок — уже начатый навык');
+  assert.ok(richStates()[firstMain.skillId].attempts > 0 || /^[DE]:(prog|bass|dict|rhythm):/.test(firstMain.skillId), 'первый основной блок — начатый навык (или новый слуховой там, где начатых в треке нет)');
   console.log('      план:', p.blocks.map((b) => `${b.role}:${b.skillId}/${b.modality}@${b.stage}`).join(' | '));
 });
 
@@ -171,7 +171,7 @@ test('без микрофона: только слух, моторика и фр
   const p = plan({ mic: false });
   assert.ok(p.blocks.length > 0);
   assert.ok(!p.blocks.some((b) => b.role === 'music'), 'музыкальный блок — это пение: без микрофона его нет');
-  p.blocks.forEach((b) => { assert.equal(b.modality, 'hear'); assert.ok(!['D', 'F'].includes(b.track)); });
+  p.blocks.forEach((b) => { assert.equal(b.modality, 'hear'); assert.ok(!['F'].includes(b.track)); });
 });
 
 test('длительность: 10 минут — 4 блока, 20 минут — 7 блоков; повторов навыка в одном плане нет', () => {
@@ -405,3 +405,14 @@ test('продолжение по квотам: треки не повторяю
 });
 
 console.log(`\n${n} тестов прошло`);
+
+test('стадии слуха и голоса растут раздельно', () => {
+  const id = 'B:degree:1:major';
+  let states = initialStates();
+  for (let i = 0; i < 6; i++) states = applyBlock(states, [{ skillId: id, results: [1, 1, 1, 1, 1], voice: true }], { sessionId: `v${i}`, today: TODAY }).states;
+  assert.ok(states[id].vs > 1);
+  assert.equal(states[id].stage, 1);
+  const vs = states[id].vs;
+  states = applyBlock(states, [{ skillId: id, results: [1, 1, 1, 1, 1, 1, 1, 1], fast: true }], { sessionId: 'h1', today: TODAY }).states;
+  assert.equal(states[id].vs, vs);
+});

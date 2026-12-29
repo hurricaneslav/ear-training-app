@@ -31,6 +31,10 @@ const NOMIC = 'trainer_nomic';
 export const getNoMic = () => { try { return localStorage.getItem(NOMIC) === '1'; } catch (e) { return false; } };
 export const setNoMic = (v) => { try { localStorage.setItem(NOMIC, v ? '1' : '0'); } catch (e) { /* не страшно */ } };
 
+// голосом только мелодии (ступени-мотивы, гаммы, фразы), остальное на слух
+export const getMelodyOnly = () => { try { return localStorage.getItem('trainer_melody') === '1'; } catch (e) { return false; } };
+export const setMelodyOnly = (v) => { try { localStorage.setItem('trainer_melody', v ? '1' : '0'); } catch (e) { /* не страшно */ } };
+
 const MIN_KEY = 'trainer_minutes';
 export const getMinutes = () => { try { const v = Number(localStorage.getItem(MIN_KEY)); return [10, 15, 20].includes(v) ? v : 15; } catch (e) { return 15; } };
 export const setMinutes = (v) => { try { localStorage.setItem(MIN_KEY, String(v)); } catch (e) { /* не страшно */ } };

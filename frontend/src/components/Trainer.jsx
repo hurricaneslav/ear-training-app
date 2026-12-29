@@ -7,7 +7,7 @@ import { api, warmUp } from '../api.js';
 import { localDay } from '../streak.js';
 import { unlockAudioContext } from '../audio/synth.js';
 import {
-  ensureStates, setStates, peekMeta, patchMeta, getNoMic, setNoMic, voiceRange, hasVoiceRange, updateVoiceRange, getMinutes, setMinutes,
+  ensureStates, setStates, peekMeta, patchMeta, getNoMic, setNoMic, getMelodyOnly, setMelodyOnly, voiceRange, hasVoiceRange, updateVoiceRange, getMinutes, setMinutes,
   getLedger, addLedger, getMusicRecent,
 } from '../trainer/store.js';
 import { getData } from '../data.js';
@@ -54,7 +54,8 @@ export default function Trainer({ onBack, onWide }) {
   };
   useEffect(() => { warmUp(); load(); /* eslint-disable-next-line */ }, []); // копия свежее 15 минут берётся с устройства, старше — с сервера
 
-  const mic = !noMic;
+  const [melody, setMelodyState] = useState(getMelodyOnly());
+  const mic = noMic ? false : melody ? 'melody' : true;
   const meta = peekMeta() || {};
   // что нужно плану кроме навыков: сколько времени ушло на каждый трек (квоты) и из каких мелодий выбирать музыкальный блок
   const planCtx = () => ({ ledger: getLedger(today), music: { melodies: (getData() && getData().melodies) || [], recent: getMusicRecent() } });
@@ -147,7 +148,7 @@ export default function Trainer({ onBack, onWide }) {
   };
 
   const pickMinutes = (v) => { setMinutes(v); setMinutesState(v); };
-  const toggleMic = () => { const v = !noMic; setNoMic(v); setNoMicState(v); };
+  const pickVoice = (off, mel) => { setNoMic(off); setNoMicState(off); setMelodyOnly(mel); setMelodyState(mel); };
   const changeRange = (r) => setRange(updateVoiceRange(r));
   const onRangeUpdate = (side, value) => {
     const r = { ...range };
@@ -216,8 +217,10 @@ export default function Trainer({ onBack, onWide }) {
           </div>
         )}
         <div className="vocal-hist">
-          <span>🎧 Без микрофона (только слух)</span><span />
-          <button className={`pill ${noMic ? 'on' : ''}`} onClick={toggleMic}>{noMic ? 'включено' : 'выключено'}</button>
+          <span>Голос</span><span />
+          <span>{[['выкл', true, false], ['мелодии', false, true], ['всё', false, false]].map(([name, off, mel]) => (
+            <button key={name} className={`pill ${noMic === off && (off || melody === mel) ? 'on' : ''}`} onClick={() => pickVoice(off, mel)}>{name}</button>
+          ))}</span>
         </div>
         <div className="vocal-hist">
           <span>Длительность</span><span />
@@ -271,7 +274,7 @@ export default function Trainer({ onBack, onWide }) {
   // intro / run
   const block = plan && plan.blocks[idx];
   if (!block) return null;
-  const stageText = block.family === 'prog' ? 'аккорды по порядку' : block.modality === 'hear' ? HEAR_STAGE[block.stage - 1] : STAGE_NAME[block.stage - 1];
+  const stageText = block.family === 'prog' ? 'ответ по порядку' : block.modality === 'hear' ? HEAR_STAGE[block.stage - 1] : STAGE_NAME[block.stage - 1];
   const head = (
     <>
       <div className="progress-bar-track" style={{ margin: '0 0 8px' }}>

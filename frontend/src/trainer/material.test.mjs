@@ -170,10 +170,11 @@ console.log(`\n${n} тестов прошло`);
 test('прогрессии и бас: ответы среди вариантов, первый аккорд — тоника, вариант ответа проигрывается', () => {
   for (const def of SKILLS.filter((s) => s.family === 'prog')) {
     for (const t of hearTrials(def, 1, { rng: mkRng(7), states: allUnlocked }, 40)) {
-      assert.equal(t.seq.length, 3, def.id);
+      const { kind, level } = def.params;
+      assert.equal(t.seq.length, kind === 'rhythm' || (kind === 'dict' && level === 3) ? 4 : 3, def.id);
       assert.ok(t.seq.every((x) => t.options.some((o) => o.id === x)), def.id);
-      assert.equal(t.sounds.length, 4);
-      assert.deepEqual(t.playIds(t.seq).map((s) => s.midis.length), [4, 4, 4, 4]);
+      assert.equal(t.playIds(t.seq).length, t.sounds.length);
+      assert.ok(t.sounds.every((s) => s.midis.every((m) => m >= 30 && m <= 90)));
     }
   }
 });
