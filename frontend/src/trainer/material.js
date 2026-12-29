@@ -5,7 +5,7 @@
 // нет — singExercise возвращает null, и навык пока недоступен для пения.
 import {
   IV, DIR_NAME, DEGREES, DEG_LABEL, CTX_NAME, MODES, CHORDS, INV_NAME, ROMAN, A_ORDER, DEGREE_ORDER,
-  MODE_ORDER, noteName, pcName, chordTones, chordOnDegree,
+  MODE_ORDER, degName, noteName, pcName, chordTones, chordOnDegree,
 } from './theory.js';
 import { SKILLS, SKILL_BY_ID, gateOpen } from './skills.js';
 import { fitTonics, pickTonic, maxSpan } from './range.js';
@@ -31,7 +31,8 @@ const unlocked = (states, id) => !!(states && states[id] && states[id].unlocked)
 const IV_SHORT = { m2: 'm2', M2: 'M2', m3: 'm3', M3: 'M3', P4: 'P4', TT: 'TT', P5: 'P5', m6: 'm6', M6: 'M6', m7: 'm7', M7: 'M7', P8: 'P8' };
 
 // Варианты ответа: правильный + рабочий набор + ближайшие по «размеру» из всего множества. dist(a,b) — расстояние между ответами.
-function buildChoices({ correct, pool, all, count, dist, rng }) {
+function buildChoices({ correct, pool, all, count, dist, rng, only }) {
+  if (only) return [...only]; // свободная практика: варианты = выбранное
   const base = shuffle(pool.filter((x) => x !== correct), rng);
   const rest = all.filter((x) => x !== correct && !base.includes(x)).sort((a, b) => dist(a, correct) - dist(b, correct));
   return [correct, ...base, ...rest].slice(0, count);
@@ -52,18 +53,42 @@ function hearInterval(def, stage, ctx, n) {
     set = A_ORDER.filter((iv) => iv === target || unlocked(ctx.states, skillOf(iv)));
     for (const iv of A_ORDER) { if (set.length >= 3) break; if (!set.includes(iv)) set.push(iv); } // для разнообразия
   }
-  const root0 = rint(ctx.rng, 50, 60);
+  const root0 = ctx.root ?? rint(ctx.rng, 50, 60);
   const others = set.filter((x) => x !== target);
+  const at = rint(ctx.rng, 0, n - 1); // где гарантированно прозвучит изучаемое
   return Array.from({ length: n }, (_, i) => {
-    const id = i === 0 || ctx.rng() < 0.5 ? target : pick(ctx.rng, others);
+    const id = i === at || ctx.rng() < 0.5 ? target : pick(ctx.rng, others);
     const root = fixedRootStage(stage) ? root0 : rint(ctx.rng, 48, 62);
-    const opts = buildChoices({
+    const opts = buildChoices({ only: ctx.only,
       correct: id, pool: set, all: A_ORDER, count: ctx.focus ? Math.max(2, Math.min(4, optionCount(stage))) : optionCount(stage),
       dist: (a, b) => Math.abs(IV[a].s - IV[b].s), rng: ctx.rng,
     }).sort((a, b) => IV[a].s - IV[b].s);
-    return { answer: id, options: opts.map((o) => ({ id: o, label: IV_SHORT[o] })), sounds: intervalSounds(root, IV[id].s, dir),
+    return { answer: id, options: opts.map((o) => ({ id: o, label: IV_SHORT[o], hint: `${IV[o].s} пт`, sounds: intervalSounds(root, IV[o].s, dir),
+      keys: [{ m: root, t: '1' }, { m: root + IV[o].s, t: IV_SHORT[o] }] })), sounds: intervalSounds(root, IV[id].s, dir),
       skillId: skillOf(id), recorded: unlocked(ctx.states, skillOf(id)) };
   });
+}
+
+// ---- функциональный слух: каденция задаёт тональность, после ответа нота разрешается в тонику ----
+export function cadence(T, minor) {
+  const t = minor ? 3 : 4, s = minor ? 8 : 9;
+  const chords = [[-12, 0, t, 7], [-7, 0, 5, s], [-5, -1, 2, 7], [-12, 0, t, 7]]; // I–IV–V–I (в миноре V мажорный)
+  return chords.map((c, i) => ({ midis: c.map((x) => T + x), start: i * 0.6, dur: i === 3 ? 0.9 : 0.55 }));
+}
+// ступени 1–4 идут вниз к тонике, 5–7 — вверх
+export function resolution(T, x, minor) {
+  const scale = minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
+  const s = ((x % 12) + 12) % 12;
+  const path = s <= 5 ? scale.filter((v) => v < s).reverse() : [...scale.filter((v) => v > s), 12];
+  return [s, ...path].map((v, i, a) => ({ midis: [T + x - s + v], start: i * 0.4, dur: i === a.length - 1 ? 1.0 : 0.45 }));
+}
+const degSounds = (T, x, minor) => [...cadence(T, minor), { midis: [T + x], start: 2.9, dur: 1.3 }];
+const MISSING = { pent_major: ' (нет 4 и 7)', pent_minor: ' (нет 2 и ♭6)' };
+function modeSounds(T, m) {
+  const sc = [...MODES[m].semis, 12];
+  const sounds = [{ midis: [T - 12], start: 0, dur: 0.45 * sc.length + 0.8 }]; // тоника-бурдон под гаммой
+  sc.forEach((x, k) => sounds.push({ midis: [T + x], start: 0.5 + k * 0.45, dur: 0.5 }));
+  return sounds;
 }
 
 function hearDegree(def, stage, ctx, n) {
@@ -74,15 +99,19 @@ function hearDegree(def, stage, ctx, n) {
   const tSemi = sem[target];
   let set = all.filter((x) => x === tSemi || unlocked(ctx.states, skillOf(x)));
   for (const x of all) { if (set.length >= 3) break; if (!set.includes(x)) set.push(x); }
-  const t0 = rint(ctx.rng, 48, 58);
+  const t0 = ctx.root ?? rint(ctx.rng, 48, 58);
+  const at = rint(ctx.rng, 0, n - 1);
   return Array.from({ length: n }, (_, i) => {
-    const semi = i === 0 || ctx.rng() < 0.5 ? tSemi : pick(ctx.rng, set.filter((x) => x !== tSemi));
-    const T = fixedRootStage(stage) ? t0 : rint(ctx.rng, 48, 60);
-    const opts = buildChoices({ correct: semi, pool: set, all: [...new Set([...all, 0])], count: optionCount(stage), dist: (a, b) => Math.abs(a - b), rng: ctx.rng })
+    const semi = i === at || ctx.rng() < 0.5 ? tSemi : pick(ctx.rng, set.filter((x) => x !== tSemi));
+    const T = t0; // одна тональность на серию
+    const oct = 12 * (ctx.wide || stage >= 4 ? rint(ctx.rng, -1, 1) : 0); // ступень та же в любой октаве
+    const minor = c === 'minor';
+    const opts = buildChoices({ only: ctx.only, correct: semi, pool: set, all: [...new Set([...all, 0])], count: optionCount(stage), dist: (a, b) => Math.abs(a - b), rng: ctx.rng })
       .sort((a, b) => a - b);
     const sid = skillOf(semi);
-    return { answer: String(semi), options: opts.map((o) => ({ id: String(o), label: DEG_LABEL[o] })),
-      sounds: [{ midis: [T], start: 0, dur: 1.1 }, { midis: [T + semi], start: 1.4, dur: 1.4 }],
+    return { answer: String(semi), options: opts.map((o) => ({ id: String(o), label: DEG_LABEL[o], keys: [{ m: T, t: '1' }, { m: T + o + oct, t: DEG_LABEL[o % 12] }],
+        sounds: resolution(T, o + oct, minor) })),
+      sounds: degSounds(T, semi + oct, minor), resolve: resolution(T, semi + oct, minor),
       skillId: sid, recorded: !!sid && unlocked(ctx.states, sid), tonicNote: T };
   });
 }
@@ -94,16 +123,16 @@ function hearMode(def, stage, ctx, n) {
   for (const m of MODE_ORDER) { if (set.length >= 3) break; if (!set.includes(m)) set.push(m); }
   const all = Object.keys(MODES);
   const order = (m) => all.indexOf(m);
-  const T0 = rint(ctx.rng, 48, 56);
+  const T0 = ctx.root ?? rint(ctx.rng, 48, 56);
+  const at = rint(ctx.rng, 0, n - 1);
   return Array.from({ length: n }, (_, i) => {
-    const m = i === 0 || ctx.rng() < 0.5 ? target : pick(ctx.rng, set.filter((x) => x !== target));
+    const m = i === at || ctx.rng() < 0.5 ? target : pick(ctx.rng, set.filter((x) => x !== target));
     const T = fixedRootStage(stage) ? T0 : rint(ctx.rng, 48, 58);
-    const sc = [...MODES[m].semis, 12];
-    const sounds = [{ midis: [T - 12], start: 0, dur: 0.45 * sc.length + 0.8 }]; // тоника-бурдон под гаммой
-    sc.forEach((x, k) => sounds.push({ midis: [T + x], start: 0.5 + k * 0.45, dur: 0.5 }));
-    const opts = buildChoices({ correct: m, pool: set, all, count: Math.min(optionCount(stage), all.length), dist: (a, b) => Math.abs(order(a) - order(b)), rng: ctx.rng })
+    const opts = buildChoices({ only: ctx.only, correct: m, pool: set, all, count: Math.min(optionCount(stage), all.length), dist: (a, b) => Math.abs(order(a) - order(b)), rng: ctx.rng })
       .sort((a, b) => order(a) - order(b));
-    return { answer: m, options: opts.map((o) => ({ id: o, label: MODES[o].name })), sounds, skillId: skillOf(m), recorded: unlocked(ctx.states, skillOf(m)) };
+    return { answer: m, options: opts.map((o) => ({ id: o, label: MODES[o].name,
+      hint: MODES[o].semis.map((x) => degName(x, o)).join(' ') + (MISSING[o] || ''), sounds: modeSounds(T, o),
+      keys: [...MODES[o].semis, 12].map((x) => ({ m: T + x, t: degName(x, o) })) })), sounds: modeSounds(T, m), skillId: skillOf(m), recorded: unlocked(ctx.states, skillOf(m)) };
   });
 }
 
@@ -125,24 +154,68 @@ function hearChord(def, stage, ctx, n) {
     sounds.push({ midis: notes, start: t0, dur: 1.8 });
     return sounds;
   };
+  const opt = (R, t, inv, id, label) => {
+    const root = voicing(R, t, 0)[0];
+    const tones = chordTones(t, inv).map((x) => degName(x, t));
+    return { id, label, sounds: mk(R, t, inv), keys: voicing(R, t, inv).map((m) => ({ m, t: degName(m - root, t) })),
+      hint: kind === 'root' ? tones.join(' ') : `бас ${tones[0]}: ${tones.join('–')}` };
+  };
   if (kind === 'root') {
     let set = all.filter((t) => t === type || unlocked(ctx.states, skillOf(t)));
     for (const t of ['maj', 'min', 'dim', 'aug']) { if (set.length >= 3) break; if (!set.includes(t)) set.push(t); }
     const dist = (a, b) => Math.abs(all.indexOf(a) - all.indexOf(b));
+    const at = rint(ctx.rng, 0, n - 1);
     return Array.from({ length: n }, (_, i) => {
-      const t = i === 0 || ctx.rng() < 0.5 ? type : pick(ctx.rng, set.filter((x) => x !== type));
-      const opts = buildChoices({ correct: t, pool: set, all, count: Math.min(optionCount(stage), all.length), dist, rng: ctx.rng })
+      const R = ctx.root ?? rint(ctx.rng, 48, 58);
+      const t = i === at || ctx.rng() < 0.5 ? type : pick(ctx.rng, set.filter((x) => x !== type));
+      const opts = buildChoices({ only: ctx.only, correct: t, pool: set, all, count: Math.min(optionCount(stage), all.length), dist, rng: ctx.rng })
         .sort((a, b) => all.indexOf(a) - all.indexOf(b));
-      return { answer: t, options: opts.map((o) => ({ id: o, label: CHORDS[o].name })), sounds: mk(rint(ctx.rng, 48, 58), t, 0),
+      return { answer: t, options: opts.map((o) => opt(R, o, 0, o, CHORDS[o].name)), sounds: mk(R, t, 0),
         skillId: skillOf(t), recorded: unlocked(ctx.states, skillOf(t)) };
     });
   }
   const size = CHORDS[type].semis.length;
   const invs = Array.from({ length: size }, (_, k) => k);
   return Array.from({ length: n }, (_, i) => {
-    const inv = i === 0 ? 1 : pick(ctx.rng, invs);
-    return { answer: String(inv), options: invs.map((k) => ({ id: String(k), label: INV_NAME[k] })), sounds: mk(rint(ctx.rng, 48, 58), type, inv),
+    const inv = pick(ctx.rng, invs);
+    const R = ctx.root ?? rint(ctx.rng, 48, 58);
+    return { answer: String(inv), options: invs.map((k) => opt(R, type, k, String(k), INV_NAME[k])), sounds: mk(R, type, inv),
       skillId: def.id, recorded: true };
+  });
+}
+
+// ---- прогрессии и линия баса: четыре аккорда, первый — тоника (дан), остальные по порядку ----
+const CH = { I: [0, 4, 7], ii: [2, 5, 9], iii: [4, 7, 11], IV: [5, 9, 0], V: [7, 11, 2], vi: [9, 0, 4] };
+const PROG_POOL = {
+  prog: [['I', 'IV', 'V'], ['I', 'IV', 'V', 'vi'], ['I', 'ii', 'iii', 'IV', 'V', 'vi']],
+  bass: [['I', 'IV', 'V', 'vi'], ['I', 'ii', 'iii', 'IV', 'V', 'vi'], ['I', 'ii', 'iii', 'IV', 'V', 'vi', 'I/3', 'IV/6', 'V/7']],
+};
+const bassPc = (name) => { const [c, inv] = name.split('/'); return CH[c][inv ? 1 : 0]; };
+function progChord(T, name) {
+  const pcs = CH[name.split('/')[0]], b = bassPc(name);
+  const bass = T - 12 + b - (b > 7 ? 12 : 0);
+  const notes = pcs.map((pc) => T - 3 + ((pc + 3) % 12)); // все голоса в одной октаве — плавное голосоведение
+  return { midis: [bass, ...notes], keys: [{ m: bass, t: DEG_LABEL[b] }, ...notes.map((m) => ({ m, t: DEG_LABEL[(((m - T) % 12) + 12) % 12] }))] };
+}
+function hearProg(def, stage, ctx, n) {
+  const { kind, level } = def.params;
+  const pool = PROG_POOL[kind][level - 1];
+  const idOf = (name) => (kind === 'bass' ? DEG_LABEL[bassPc(name)] : name);
+  const byId = {};
+  pool.forEach((c) => { if (!byId[idOf(c)]) byId[idOf(c)] = c; });
+  const ids = kind === 'bass' ? Object.keys(byId).sort((a, b) => bassPc(byId[a]) - bassPc(byId[b])) : Object.keys(byId);
+  const options = ids.map((id) => ({ id, label: id, hint: kind === 'prog' ? CH[id].map((p) => DEG_LABEL[p]).join(' ') : undefined }));
+  return Array.from({ length: n }, () => {
+    const T = ctx.root ?? rint(ctx.rng, 50, 57);
+    const names = ['I'];
+    while (names.length < 4) names.push(pick(ctx.rng, pool.filter((c) => c !== names[names.length - 1])));
+    const sounds = (list) => list.map((c, i) => ({ midis: progChord(T, c).midis, start: i * 1.1, dur: i === list.length - 1 ? 1.6 : 1.05 }));
+    return {
+      seq: names.slice(1).map(idOf), first: idOf('I'), options, sounds: sounds(names),
+      playIds: (given) => sounds(['I', ...given.map((id) => byId[id])]),
+      chords: names.map((c) => ({ label: kind === 'bass' ? `${idOf(c)} (${c})` : c, keys: progChord(T, c).keys, sounds: [{ midis: progChord(T, c).midis, start: 0, dur: 1.4 }] })),
+      skillId: def.id, recorded: true,
+    };
   });
 }
 
@@ -153,8 +226,14 @@ export function hearTrials(def, stage, ctx, n = HEAR_TRIALS) {
     case 'degree': return hearDegree(def, stage, c, n);
     case 'mode': return hearMode(def, stage, c, n);
     case 'chord': return hearChord(def, stage, c, n);
+    case 'prog': return hearProg(def, stage, c, n);
     default: return [];
   }
+}
+
+// Микс для свободной практики: каждый вопрос — случайный навык из выбранных, варианты — всё выбранное
+export function mixTrials(defs, { stage, only, root = null, wide = false, n = 10 }) {
+  return Array.from({ length: n }, () => hearTrials(defs[Math.floor(Math.random() * defs.length)], stage, { only, root, wide }, 1)[0]);
 }
 
 // =====================================================================
@@ -217,19 +296,19 @@ function singMode(def, stage, ctx) {
     text = stage >= 3 ? 'гамма вверх и вниз' : 'гамма вверх';
   } else if (v === 'char') {
     const c = pick(ctx.rng, m.char);
-    semis = [0, c, 0, c, 0]; text = `характерная ступень ${DEG_LABEL[c % 12]}`;
+    semis = [0, c, 0, c, 0]; text = `характерная ступень ${degName(c, def.params.mode)}`;
   } else {
     const pairs = [[0, 5], [2, 6], [0, 4], [1, 5]].map(([a, b]) => [S[a % S.length], S[b % S.length]]);
     const [a, b] = pick(ctx.rng, pairs);
     semis = [a, b, a, b, 0]; text = 'скачки по ступеням лада';
   }
-  const events = seq(semis, 1);
+  const events = seq(semis, 1).map((e) => ({ ...e, label: degName(e.semi, def.params.mode) }));
   const span = spanOf(events);
   const tonic = tonicFor(span, ctx);
   if (tonic == null) return null;
   return mkEx(def, {
     tonic, events, bpm: bpmFor(stage), span, cueBeats: 2, drone: 0,
-    prompt: `${m.name}: ${text}, тоника ${noteName(tonic)}`, sub: events.map((e) => DEG_LABEL[((e.semi % 12) + 12) % 12]).join(' '),
+    prompt: `${m.name}: ${text}, тоника ${noteName(tonic)}`, sub: events.map((e) => e.label).join(' '),
   });
 }
 
@@ -247,8 +326,10 @@ function singChord(def, stage, ctx) {
   if (tonic == null) return null;
   return mkEx(def, {
     tonic, events, bpm: bpmFor(stage), span, cueBeats: 2,
-    prompt: `${CHORDS[type].name} от ${noteName(tonic)}${inv ? ` — ${INV_NAME[inv]}` : ''}`,
-    sub: `арпеджио ${stage >= 3 ? 'вверх и вниз' : 'вверх'}`,
+    prompt: inv
+      ? `${CHORDS[type].name} ${pcName(tonic)}${CHORDS[type].sym}/${pcName(tonic + tones[0])} — ${INV_NAME[inv]}: начинаешь с ${pcName(tonic + tones[0])}`
+      : `${CHORDS[type].name} от ${noteName(tonic)}`,
+    sub: `${tones.map((x) => pcName(tonic + x)).join('–')} (${tones.map((x) => degName(x, type)).join('–')}), арпеджио ${stage >= 3 ? 'вверх и вниз' : 'вверх'}`,
   });
 }
 

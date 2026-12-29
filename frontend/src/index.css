@@ -378,3 +378,12 @@ button {
 .mic-meter-note { font-size: 12px; min-width: 62px; }
 .mic-meter-fill { height: 100%; background: #555; transition: width 0.08s linear; }
 .mic-meter-fill.hearing { background: #22c55e; }
+
+.interval-answer-btn small { display: block; font-size: 11px; opacity: .65; margin-top: 3px; }
+.review { margin-top: 10px; }
+.review-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+.seq-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.seq-row span { flex: 1; text-align: center; padding: 10px 0; border: 1px solid #333; }
+.seq-row span.correct { border-color: #22c55e; color: #22c55e; }
+.seq-row span.wrong { border-color: #ef4444; color: #ef4444; }

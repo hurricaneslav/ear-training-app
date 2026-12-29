@@ -4,6 +4,15 @@ const NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B�
 export const noteName = (m) => `${NAMES[((Math.round(m) % 12) + 12) % 12]}${Math.floor(Math.round(m) / 12) - 1}`;
 export const pcName = (m) => NAMES[((Math.round(m) % 12) + 12) % 12];
 
+// Подпись ступени с учётом контекста: ♭5 вместо ♯4, ♯5 у увеличенного, ♭♭7 у уменьшённого септаккорда
+export const degName = (semi, kind) => {
+  const s = ((semi % 12) + 12) % 12;
+  if (s === 6 && ['blues', 'locrian', 'dim', 'm7b5', 'dim7'].includes(kind)) return '♭5';
+  if (s === 8 && kind === 'aug') return '♯5';
+  if (s === 9 && kind === 'dim7') return '♭♭7';
+  return DEG_LABEL[s];
+};
+
 // ---------- интервалы ----------
 export const A_ORDER = ['P8', 'P5', 'M3', 'm3', 'P4', 'M2', 'm2', 'M6', 'm6', 'M7', 'm7', 'TT'];
 export const IV = {

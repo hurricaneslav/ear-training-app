@@ -15,9 +15,9 @@ const TODAY = '2026-12-11';
 const RANGE = { lo: 43, hi: 64 };
 const ready = (id, o = {}) => ({ ...newState(id, true), stage: 3, mastery: 0.8, attempts: 30, box: 3, due: addDays(TODAY, -1), ...o });
 
-test('каталог: 125 навыков, корни — три, нет циклов, всё достижимо', () => {
-  assert.equal(SKILLS.length, 125);
-  assert.deepEqual(Object.keys(initialStates()).sort(), ['A:interval:P8:up', 'B:degree:1:major', 'F:hold']);
+test('каталог: 131 навык, корни — пять, нет циклов, всё достижимо', () => {
+  assert.equal(SKILLS.length, 131);
+  assert.deepEqual(Object.keys(initialStates()).sort(), ['A:interval:P8:up', 'B:degree:1:major', 'E:bass:1', 'E:prog:1', 'F:hold']);
   const open = new Set(Object.keys(initialStates())); let ch = true;
   while (ch) { ch = false; SKILLS.forEach((s) => { if (!open.has(s.id) && s.requires.every((r) => open.has(r))) { open.add(s.id); ch = true; } }); }
   assert.equal(open.size, SKILLS.length);
@@ -171,7 +171,7 @@ test('без микрофона: только слух, моторика и фр
   const p = plan({ mic: false });
   assert.ok(p.blocks.length > 0);
   assert.ok(!p.blocks.some((b) => b.role === 'music'), 'музыкальный блок — это пение: без микрофона его нет');
-  p.blocks.forEach((b) => { assert.equal(b.modality, 'hear'); assert.ok(!['D', 'E', 'F'].includes(b.track)); });
+  p.blocks.forEach((b) => { assert.equal(b.modality, 'hear'); assert.ok(!['D', 'F'].includes(b.track)); });
 });
 
 test('длительность: 10 минут — 4 блока, 20 минут — 7 блоков; повторов навыка в одном плане нет', () => {

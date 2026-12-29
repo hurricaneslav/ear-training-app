@@ -81,7 +81,7 @@ const chordSkill = (type, kind) => add({
   id: `C:chord:${type}:${kind}`, track: 'C', family: 'chord', params: { type, kind },
   title: kind === 'root' ? CHORDS[type].name : `${CHORDS[type].name} — обращения`,
   requires: chordReq[`${type}:${kind}`] || [`C:chord:${type}:root`],
-  modalities: ['hear', 'sing'], singFrom: 2,
+  modalities: type === 'dim7' && kind === 'inv' ? ['sing'] : ['hear', 'sing'], singFrom: 2,
 });
 ['maj', 'min'].forEach((t) => { chordSkill(t, 'root'); });
 ['maj', 'min'].forEach((t) => { chordSkill(t, 'inv'); });
@@ -142,6 +142,13 @@ eAdd('guide:iiVI', 'Гайд-тоны (3→7→3) в ii–V–I', {});
 eAdd('voice2:third', 'Второй голос: терция над мелодией', { interval: 'third' });
 eAdd('voice2:sixth', 'Второй голос: секста над мелодией', { interval: 'sixth' });
 
+// прогрессии и бас — только на слух; первый уровень открыт сразу
+[['prog', 'Прогрессии', ['I–IV–V', '+ vi', '+ ii и iii']], ['bass', 'Линия баса', ['I IV V vi', '+ 2 и 3', '+ обращения']]]
+  .forEach(([kind, name, levels]) => levels.forEach((l, i) => add({
+    id: `E:${kind}:${i + 1}`, track: 'E', family: 'prog', params: { kind, level: i + 1 }, title: `${name}: ${l}`,
+    requires: i ? [`E:${kind}:${i}`] : [], modalities: ['hear'],
+  })));
+
 // ---------- F. Голосовая моторика ----------
 [['hold', 'Удержание ноты', []], ['siren', 'Сирена вверх и вниз', ['F:hold']], ['attack', 'Точное попадание с первого раза', ['F:hold']],
   ['dynamics', 'Динамика: крещендо на одной ноте', ['F:attack']], ['range', 'Расширение диапазона', ['F:siren', 'F:attack']],
@@ -167,6 +174,14 @@ const isSeventh = (d) => (d.family === 'chord' && SEVENTH_TYPES.includes(d.param
 }
 
 // ---------- служебное ----------
+// Заголовок блока на слух не должен называть ответ
+export const publicTitle = (d) => {
+  if (d.family === 'interval') return `Интервалы · ${DIR_NAME[d.params.dir]}`;
+  if (d.family === 'degree') return `Функциональный слух · ${CTX_NAME[d.params.ctx]}`;
+  if (d.family === 'mode') return 'Лады и гаммы';
+  if (d.family === 'chord' && d.params.kind === 'root') return 'Аккорды';
+  return d.title;
+};
 export const SKILL_BY_ID = Object.fromEntries(SKILLS.map((s) => [s.id, s]));
 // Гейт открыт, когда ВСЕ навыки SEVENTH_GATE освоены (стадия ≥ 3 и mastery ≥ READY_MASTERY)
 export const isMastered = (sk, def) => !!sk && sk.unlocked && sk.stage >= def.readyStage && sk.mastery >= READY_MASTERY;

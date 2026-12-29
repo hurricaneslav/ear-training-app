@@ -58,7 +58,7 @@ test('пение: недоступные при узком диапазоне н
 test('слух: ответ среди вариантов, число вариантов по стадии, без повторов', () => {
   let checked = 0;
   for (const def of SKILLS) {
-    if (!def.modalities.includes('hear')) continue;
+    if (!def.modalities.includes('hear') || def.family === 'prog') continue;
     for (let stage = 1; stage <= 5; stage++) {
       const tr = hearTrials(def, stage, { rng: mkRng(stage * 31 + 5), states: allUnlocked });
       assert.equal(tr.length, 6, def.id);
@@ -166,3 +166,14 @@ test('одиночные целевые ноты (интервал, ступен
 });
 
 console.log(`\n${n} тестов прошло`);
+
+test('прогрессии и бас: ответы среди вариантов, первый аккорд — тоника, вариант ответа проигрывается', () => {
+  for (const def of SKILLS.filter((s) => s.family === 'prog')) {
+    for (const t of hearTrials(def, 1, { rng: mkRng(7), states: allUnlocked }, 40)) {
+      assert.equal(t.seq.length, 3, def.id);
+      assert.ok(t.seq.every((x) => t.options.some((o) => o.id === x)), def.id);
+      assert.equal(t.sounds.length, 4);
+      assert.deepEqual(t.playIds(t.seq).map((s) => s.midis.length), [4, 4, 4, 4]);
+    }
+  }
+});

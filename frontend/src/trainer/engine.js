@@ -1,6 +1,6 @@
 // Ядро «Тренировки дня»: состояние навыков, стадии, повторение по Лейтнеру, открытие материала,
 // генератор плана. Без UI и без обращений к серверу — всё чистые функции (проверяются в engine.test.mjs).
-import { SKILLS, SKILL_BY_ID, hasHear, hasSing, READY_MASTERY, gateOpen } from './skills.js';
+import { SKILLS, SKILL_BY_ID, publicTitle, hasHear, hasSing, READY_MASTERY, gateOpen } from './skills.js';
 import { singFeasible } from './material.js';
 import { DEFAULT_RANGE } from './range.js';
 import { pickMusic, musicBlock, musicKey } from './music.js';
@@ -129,7 +129,7 @@ export function seedStates(intervalProgress = {}, vocalLevels = {}, today) {
 
 // ---------- результат блока ----------
 // results — число от 0 до 1 на попытку (для интервалов 0/1, для пения — доля попаданий в раунде)
-export function applyResults(sk, def, results, { sessionId, today }) {
+export function applyResults(sk, def, results, { sessionId, today, fast = false }) {
   const s = { ...sk, recent: [...sk.recent], confusions: { ...sk.confusions } };
   const events = [];
   if (!results.length) return { state: s, events };
@@ -157,8 +157,9 @@ export function applyResults(sk, def, results, { sessionId, today }) {
   const win = (n) => s.recent.slice(-n);
   const rate = (arr) => arr.filter(ok).length / arr.length;
 
-  const pw = s.stage === 1 ? CFG.PROMOTE_WINDOW_STAGE1 : CFG.PROMOTE_WINDOW;
-  const ms = s.stage === 1 ? CFG.MIN_SESSIONS_STAGE1 : CFG.MIN_SESSIONS;
+  const slow = s.stage === 1 && !fast; // fast — слух без микрофона: правило «подпеваешь» к нему не относится
+  const pw = slow ? CFG.PROMOTE_WINDOW_STAGE1 : CFG.PROMOTE_WINDOW;
+  const ms = slow ? CFG.MIN_SESSIONS_STAGE1 : CFG.MIN_SESSIONS;
   if (s.stage < def.maxStage && s.recent.length >= pw
       && rate(win(pw)) >= CFG.PROMOTE_RATE && s.stageSessions >= ms) {
     events.push({ type: 'promoted', id: s.id, from: s.stage, to: s.stage + 1 });
@@ -179,7 +180,7 @@ export function applyBlock(states, items, ctx) {
     const def = SKILL_BY_ID[it.skillId];
     const sk = cur[it.skillId];
     if (!def || !sk || !it.results.length) continue;
-    const { state, events: ev } = applyResults(sk, def, it.results, ctx);
+    const { state, events: ev } = applyResults(sk, def, it.results, { ...ctx, fast: !!it.fast });
     if (it.confusions) {
       Object.entries(it.confusions).forEach(([k, n]) => { state.confusions[k] = (state.confusions[k] || 0) + n; });
     }
@@ -425,7 +426,7 @@ export function buildPlan({ states, today, mode = 'full', length = 15, seed = to
     return blockOf(c, role, modality, extra);
   });
   const firstMain = blocks.find((b) => b.role === 'main') || blocks[0];
-  const goal = firstMain ? `${firstMain.modality === 'sing' ? 'пение — ' : ''}${firstMain.title}` : '';
+  const goal = firstMain ? `${firstMain.modality === 'sing' ? 'пение — ' : ''}${firstMain.modality === 'sing' ? firstMain.title : publicTitle(SKILL_BY_ID[firstMain.skillId])}` : '';
 
   // --- 5. музыкальный блок — в конце полной тренировки (нужен микрофон; в «минимуме» его нет)
   if (mode === 'full' && mic && music !== false) {

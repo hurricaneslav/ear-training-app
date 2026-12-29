@@ -14,7 +14,7 @@ import { getData } from '../data.js';
 import {
   CFG, buildPlan, buildControlPlan, nextBlocks, replaceBlock, applyBlock, refreshUnlocks, toApi, newState, isReady,
 } from '../trainer/engine.js';
-import { SKILLS, SKILL_BY_ID, TRACK_NAME, gateOpen, gateMissing } from '../trainer/skills.js';
+import { SKILLS, SKILL_BY_ID, TRACK_NAME, publicTitle, gateOpen, gateMissing } from '../trainer/skills.js';
 import { singFeasible } from '../trainer/material.js';
 import { noteName } from '../trainer/theory.js';
 import { STAGE_NAME } from '../trainer/singPlan.js';
@@ -25,7 +25,7 @@ const HEAR_STAGE = ['2 варианта ответа', '4 варианта, ко
 const isIOS = () => typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
 const pct = (x) => `${Math.round(x * 100)}%`;
 const titleOf = (id) => (SKILL_BY_ID[id] ? SKILL_BY_ID[id].title : id);
-const blockTitle = (b) => `${b.kind === 'music' ? '🎵' : b.modality === 'sing' ? '🎤' : '🎧'} ${b.title}`;
+const blockTitle = (b) => `${b.kind === 'music' ? '🎵' : b.modality === 'sing' ? '🎤' : '🎧'} ${b.modality === 'hear' ? publicTitle(SKILL_BY_ID[b.skillId]) : b.title}`;
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const nowMin = () => Date.now() / 60000;
 
@@ -271,7 +271,7 @@ export default function Trainer({ onBack, onWide }) {
   // intro / run
   const block = plan && plan.blocks[idx];
   if (!block) return null;
-  const stageText = block.modality === 'hear' ? HEAR_STAGE[block.stage - 1] : STAGE_NAME[block.stage - 1];
+  const stageText = block.family === 'prog' ? 'аккорды по порядку' : block.modality === 'hear' ? HEAR_STAGE[block.stage - 1] : STAGE_NAME[block.stage - 1];
   const head = (
     <>
       <div className="progress-bar-track" style={{ margin: '0 0 8px' }}>
