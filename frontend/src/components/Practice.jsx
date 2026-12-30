@@ -34,7 +34,7 @@ export default function Practice({ onBack }) {
   const [sec, setSec] = useState(null);
   const [f, setF] = useState({ dirs: ['up'], ctx: 'major', kind: 'root' });
   const [off, setOff] = useState(null);        // null — по умолчанию (открытое), иначе Set снятых
-  const [opt, setOpt] = useState({ hints: true, oneKey: false, wide: false, stage: 1 });
+  const [opt, setOpt] = useState({ hints: true, oneKey: false, wide: false, stage: 1, level: 1 });
   const [phase, setPhase] = useState('setup'); // setup | run | done
   const [run, setRun] = useState({ key: 0, skillId: null });
   const [range, setRange] = useState(voiceRange());
@@ -76,7 +76,7 @@ export default function Practice({ onBack }) {
         <h3 style={{ margin: '0 0 8px' }}>{modality === 'sing' ? `🎤 ${SKILL_BY_ID[run.skillId].title}` : `🎧 ${SECTIONS[sec]}`}</h3>
         {modality === 'hear'
           ? <HearRunner key={run.key} block={{ skillId: 'mix', stage: opt.hints ? 2 : 3 }} states={states} onAnswer={onAnswer} onDone={nextBlock}
-              makeTrials={() => mixTrials(ids.map((id) => SKILL_BY_ID[id]), { stage: opt.hints ? 2 : 3, only: sec === 'chord' && f.kind === 'inv' ? null : chosen.map((it) => it.v), root: root.current, wide: opt.wide })} />
+              makeTrials={() => mixTrials(ids.map((id) => SKILL_BY_ID[id]), { stage: HEAR_ONLY.includes(sec) ? opt.level : opt.hints ? 2 : 3, only: sec === 'chord' && f.kind === 'inv' ? null : chosen.map((it) => it.v), root: root.current, wide: opt.wide })} />
           : <SingRunner key={run.key} block={{ skillId: run.skillId, stage: opt.stage, modality, role: 'practice' }} states={states} range={range}
               onDone={nextBlock} onSkip={nextBlock}
               onRangeUpdate={(side, v) => { const r = { ...range }; if (side === 'hi') r.hi = Math.min(v, range.hi + 1); else r.lo = Math.max(v, range.lo - 1); setRange(updateVoiceRange(r)); }} />}
@@ -146,6 +146,7 @@ export default function Practice({ onBack }) {
         ? <div>
             {chip(opt.hints, 'состав под вариантами', () => setOpt({ ...opt, hints: !opt.hints }))}
             {chip(opt.oneKey, 'одна тоника', () => setOpt({ ...opt, oneKey: !opt.oneKey }))}
+            {HEAR_ONLY.includes(sec) && [[1, 'обычная'], [3, sec === 'rhythm' ? 'быстрее' : 'длиннее'], [5, 'максимум']].map(([v, name]) => chip(opt.level === v, name, () => setOpt({ ...opt, level: v }), name))}
             {sec === 'deg' && chip(opt.wide, 'разные октавы', () => setOpt({ ...opt, wide: !opt.wide }))}
           </div>
         : <div>{[1, 2, 3, 4, 5].map((n) => chip(opt.stage === n, `${n} · ${STAGE_NAME[n - 1]}`, () => setOpt({ ...opt, stage: n }), n))}</div>}

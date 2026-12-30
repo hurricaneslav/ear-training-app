@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { ensureAudioRunning, unlockAudioContext, stopAllSounds } from '../audio/synth.js';
+import { ensureAudioRunning, unlockAudioContext, stopAllSounds, playOnBus, playPerc } from '../audio/synth.js';
 import { INSTRUMENTS } from '../audio/instruments.js';
 import { midiToFreq } from '../audio/intervals.js';
 import { SKILL_BY_ID } from '../trainer/skills.js';
@@ -46,7 +46,11 @@ export default function HearRunner({ block, states, focus, onDone, makeTrials, o
       const ctx = await ensureAudioRunning();
       const t0 = ctx.currentTime + 0.05;
       const inst = trial.resolve || trial.seq ? INSTRUMENTS.piano : instrument; // каденция — всегда пианино
-      snd.forEach((s) => s.midis.forEach((m) => inst.play(midiToFreq(m), t0 + s.start, s.dur)));
+      snd.forEach((s) => {
+        if (s.perc) { playPerc(s.perc, t0 + s.start); return; }
+        // чем больше нот разом, тем тише каждая — аккорд не громче одиночной ноты в разы
+        playOnBus(Math.min(1, 1.2 / s.midis.length), () => s.midis.forEach((m) => inst.play(midiToFreq(m), t0 + s.start, s.dur)));
+      });
       const end = Math.max(...snd.map((s) => s.start + s.dur));
       timerRef.current = setTimeout(() => setPlaying(false), end * 1000);
     } catch (e) { setPlaying(false); }

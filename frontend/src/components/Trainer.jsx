@@ -82,6 +82,8 @@ export default function Trainer({ onBack, onWide }) {
       res = applyBlock(states, items, { sessionId: s.chunkId, today });
       setLocal(res.states); setStates(res.states);
       res.touched.forEach((id) => s.touched.add(id));
+      s.tally = s.tally || {};
+      items.forEach((it) => { const t = (s.tally[it.skillId] ||= [0, 0]); it.results.forEach((r) => { t[0] += r; t[1] += 1; }); });
       s.events.push(...res.events);
       if (res.touched.length) api.postBlockResult(res.touched.map((id) => toApi(res.states[id]))).catch(() => {});
     }
@@ -110,6 +112,7 @@ export default function Trainer({ onBack, onWide }) {
     const ctl = s.controlRows.length ? s.controlRows : null;
     setSummary({
       done, planned: s.baseLen, minutes, best: gains[0] || null,
+      rows: Object.entries(s.tally || {}).filter(([, t]) => t[1]).map(([id, t]) => ({ id, acc: t[0] / t[1], stage: cur[id] && cur[id].stage, max: SKILL_BY_ID[id].maxStage })),
       promoted: s.events.filter((e) => e.type === 'promoted'), demoted: s.events.filter((e) => e.type === 'demoted'), unlocked: s.events.filter((e) => e.type === 'unlocked'),
       control: ctl ? { rows: ctl, mean: ctl.reduce((a, r) => a + r.accuracy, 0) / ctl.length } : null,
       extra: Math.max(0, done - s.baseLen),
@@ -253,6 +256,7 @@ export default function Trainer({ onBack, onWide }) {
           {!summary.control && (summary.best
             ? <div>📈 {titleOf(summary.best.id)}: {pct(summary.best.from)} → {pct(summary.best.to)}</div>
             : <div>{summary.done > 0 ? 'Прогресс копится — результаты записаны в статистику навыков.' : 'Ни один блок не пройден — ничего не записано.'}</div>)}
+          {(summary.rows || []).map((r) => <div key={r.id} className="muted" style={{ marginTop: 4 }}>{titleOf(r.id)}: {pct(r.acc)} · стадия {r.stage} из {r.max}</div>)}
           {summary.promoted.map((e) => <div key={e.id} style={{ marginTop: 6 }}>⬆ {titleOf(e.id)}: стадия {e.to} — подсказок стало меньше</div>)}
           {summary.unlocked.map((e) => <div key={e.id} style={{ marginTop: 6 }}>🔓 Открыт новый навык: {titleOf(e.id)}</div>)}
           {summary.demoted.map((e) => <div key={e.id} style={{ marginTop: 6 }} className="muted">↩ {titleOf(e.id)}: вернул подсказки (стадия {e.to}) — завтра повторим</div>)}

@@ -23,13 +23,39 @@ export function getAudioContext() {
 // всё что играет сейчас (см. stopAllSounds) — без этого повторные нажатия
 // "▶" или быстрый переход между раундами накапливают звуки друг на друга.
 let busOverride = null;
+// Лимитер на выходе: сумма нескольких нот аккорда превышает 0 дБ и на компьютере даёт хрип
+let limiter = null;
+function getLimiter(audioCtx) {
+  if (!limiter || limiter.context !== audioCtx) {
+    limiter = audioCtx.createDynamicsCompressor();
+    Object.entries({ threshold: -8, knee: 4, ratio: 20, attack: 0.002, release: 0.2 }).forEach(([k, v]) => { limiter[k].value = v; });
+    limiter.connect(audioCtx.destination);
+  }
+  return limiter;
+}
+
+// Ударные для ритма: счёт (щелчок), пульс (низкий «бум») и сам удар (деревянная коробочка) — разные на слух
+export function playPerc(kind, startTime) {
+  const audioCtx = getAudioContext();
+  const [type, from, to, vol, len] = { count: ['sine', 1800, 1800, 0.25, 0.04], pulse: ['sine', 130, 55, 0.6, 0.12], hit: ['triangle', 900, 700, 0.6, 0.09] }[kind];
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, startTime);
+  osc.frequency.exponentialRampToValueAtTime(to, startTime + len);
+  g.gain.setValueAtTime(0, startTime);
+  g.gain.linearRampToValueAtTime(vol, startTime + 0.003);
+  g.gain.exponentialRampToValueAtTime(0.001, startTime + len);
+  osc.connect(g); g.connect(getMasterOut());
+  osc.start(startTime); osc.stop(startTime + len + 0.02);
+}
 export function getMasterOut() {
   if (busOverride) return busOverride; // внутри playOnBus все звуки идут через свою громкость
   const audioCtx = getAudioContext();
   if (!masterOut || masterOut.context !== audioCtx) {
     masterOut = audioCtx.createGain();
     masterOut.gain.value = masterVolume;
-    masterOut.connect(audioCtx.destination);
+    masterOut.connect(getLimiter(audioCtx));
   }
   return masterOut;
 }
@@ -59,7 +85,7 @@ export function stopAllSounds() {
       masterOut.gain.cancelScheduledValues(now);
       masterOut.gain.setValueAtTime(masterOut.gain.value, now);
       masterOut.gain.linearRampToValueAtTime(0, now + 0.02); // короткий fade, без щелчка
-      masterOut.disconnect(audioCtx.destination);
+      masterOut.disconnect();
     } catch (e) {
       // no-op — если нода уже отключена
     }
@@ -114,6 +140,7 @@ function applyEnvelope(gainNode, startTime, { attack, decay, sustain, release, d
   g.cancelScheduledValues(startTime);
   g.setValueAtTime(0, startTime);
   g.linearRampToValueAtTime(1, startTime + attack);
+  if (duration <= attack + decay) { g.linearRampToValueAtTime(0.0001, startTime + duration); return; }
   g.linearRampToValueAtTime(sustain, startTime + attack + decay);
   // держим sustain до начала release
   const releaseStart = startTime + duration - release;

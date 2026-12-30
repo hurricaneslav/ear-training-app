@@ -84,8 +84,9 @@ export function resolution(T, x, minor) {
 }
 const degSounds = (T, x, minor) => [...cadence(T, minor), { midis: [T + x], start: 2.9, dur: 1.3 }];
 const MISSING = { pent_major: ' (нет 4 и 7)', pent_minor: ' (нет 2 и ♭6)' };
-function modeSounds(T, m) {
+function modeSounds(T, m, down) {
   const sc = [...MODES[m].semis, 12];
+  if (down) sc.reverse();
   const sounds = [{ midis: [T - 12], start: 0, dur: 0.45 * sc.length + 0.8 }]; // тоника-бурдон под гаммой
   sc.forEach((x, k) => sounds.push({ midis: [T + x], start: 0.5 + k * 0.45, dur: 0.5 }));
   return sounds;
@@ -132,7 +133,7 @@ function hearMode(def, stage, ctx, n) {
       .sort((a, b) => order(a) - order(b));
     return { answer: m, options: opts.map((o) => ({ id: o, label: MODES[o].name,
       hint: MODES[o].semis.map((x) => degName(x, o)).join(' ') + (MISSING[o] || ''), sounds: modeSounds(T, o),
-      keys: [...MODES[o].semis, 12].map((x) => ({ m: T + x, t: degName(x, o) })) })), sounds: modeSounds(T, m), skillId: skillOf(m), recorded: unlocked(ctx.states, skillOf(m)) };
+      keys: [...MODES[o].semis, 12].map((x) => ({ m: T + x, t: degName(x, o) })) })), sounds: modeSounds(T, m, stage >= 4 && ctx.rng() < 0.5), skillId: skillOf(m), recorded: unlocked(ctx.states, skillOf(m)) };
   });
 }
 
@@ -170,7 +171,8 @@ function hearChord(def, stage, ctx, n) {
       const t = i === at || ctx.rng() < 0.5 ? type : pick(ctx.rng, set.filter((x) => x !== type));
       const opts = buildChoices({ only: ctx.only, correct: t, pool: set, all, count: Math.min(optionCount(stage), all.length), dist, rng: ctx.rng })
         .sort((a, b) => all.indexOf(a) - all.indexOf(b));
-      return { answer: t, options: opts.map((o) => opt(R, o, 0, o, CHORDS[o].name)), sounds: mk(R, t, 0),
+      const k = stage >= 4 ? rint(ctx.rng, 0, 2) : 0; // разбор показывает то же обращение, что прозвучало
+      return { answer: t, options: opts.map((o) => opt(R, o, k, o, CHORDS[o].name)), sounds: mk(R, t, k),
         skillId: skillOf(t), recorded: unlocked(ctx.states, skillOf(t)) };
     });
   }
@@ -200,17 +202,24 @@ function progChord(T, name) {
 // мелодический диктант: каденция, мелодия от тоники (первая нота дана)
 function hearDict(def, ctx, n) {
   const { level } = def.params;
-  const [top, leap, len] = [[2, 1, 4], [4, 3, 4], [7, 4, 5]][level - 1];
+  const seen = new Set(); // без повторов внутри блока
+  const [top, leap, base] = [[2, 2, 4], [4, 3, 4], [7, 4, 5]][level - 1];
+  const len = base + extra(ctx.stage);
   const steps = [0, 2, 4, 5, 7, 9, 11, 12];
   const lab = (i) => String((i % 7) + 1);
   const options = Array.from({ length: Math.min(top + 1, 7) }, (_, i) => ({ id: lab(i), label: lab(i) }));
   return Array.from({ length: n }, () => {
     const T = ctx.root ?? rint(ctx.rng, 50, 57);
-    const line = [0];
-    while (line.length < len) {
-      const p = line[line.length - 1];
-      line.push(pick(ctx.rng, steps.map((_, i) => i).filter((i) => i <= top && i !== p && Math.abs(i - p) <= leap)));
-    }
+    let line; let tries = 0;
+    do {
+      line = [0];
+      while (line.length < len) {
+        const p = line[line.length - 1];
+        const twice = line[line.length - 2] === p; // повтор ноты можно, три одинаковых подряд — нет
+        line.push(pick(ctx.rng, steps.map((_, i) => i).filter((i) => i <= top && (i !== p || !twice) && Math.abs(i - p) <= leap)));
+      }
+    } while ((new Set(line).size < 2 || seen.has(line.join())) && ++tries < 30);
+    seen.add(line.join());
     const play = (list) => [...cadence(T, false), ...list.map((i, k) => ({ midis: [T + steps[i]], start: 3 + k * 0.7, dur: k === list.length - 1 ? 1.2 : 0.65 }))];
     const keys = [...new Set(line)].map((i) => ({ m: T + steps[i], t: lab(i) }));
     return {
@@ -233,8 +242,8 @@ const CELLS = { '●···': 'четверть', '●·●·': 'две вось�
 function hearRhythm(def, ctx, n) {
   const { level } = def.params;
   const ids = Object.keys(CELLS).slice(0, [3, 6, 10][level - 1]);
-  const beat = level === 1 ? 0.85 : 0.8;
-  const hit = (m, start, dur) => ({ midis: [m], start, dur });
+  const beat = (level === 1 ? 0.85 : 0.8) * (ctx.stage >= 5 ? 0.75 : ctx.stage >= 3 ? 0.87 : 1);
+  const hit = (m, start, dur) => ({ midis: [m], start, dur, perc: m === 84 ? 'count' : m === 48 ? 'pulse' : 'hit' });
   const play = (cells) => [
     ...[0, 1, 2, 3].map((i) => hit(84, i * beat, 0.08)), // счёт
     ...cells.flatMap((c, b) => [hit(48, (4 + b) * beat, 0.1),
@@ -251,10 +260,12 @@ function hearRhythm(def, ctx, n) {
   });
 }
 
+// на 3-й стадии ответ длиннее на один элемент, на 5-й — на два
+const extra = (stage) => (stage >= 5 ? 2 : stage >= 3 ? 1 : 0);
 function hearProg(def, stage, ctx, n) {
   const { kind, level } = def.params;
-  if (kind === 'dict') return hearDict(def, ctx, n);
-  if (kind === 'rhythm') return hearRhythm(def, ctx, n);
+  if (kind === 'dict') return hearDict(def, { ...ctx, stage }, n);
+  if (kind === 'rhythm') return hearRhythm(def, { ...ctx, stage }, n);
   const pool = PROG_POOL[kind][level - 1];
   const idOf = (name) => (kind === 'bass' ? DEG_LABEL[bassPc(name)] : name);
   const byId = {};
@@ -264,7 +275,7 @@ function hearProg(def, stage, ctx, n) {
   return Array.from({ length: n }, () => {
     const T = ctx.root ?? rint(ctx.rng, 50, 57);
     const names = ['I'];
-    while (names.length < 4) names.push(pick(ctx.rng, pool.filter((c) => c !== names[names.length - 1])));
+    while (names.length < 4 + extra(stage)) names.push(pick(ctx.rng, pool.filter((c) => c !== names[names.length - 1])));
     const sounds = (list) => list.map((c, i) => ({ midis: progChord(T, c).midis, start: i * 1.1, dur: i === list.length - 1 ? 1.6 : 1.05 }));
     return {
       seq: names.slice(1).map(idOf), first: idOf('I'), options, sounds: sounds(names),
