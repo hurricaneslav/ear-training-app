@@ -143,7 +143,7 @@ eAdd('voice2:third', 'Второй голос: терция над мелоди�
 eAdd('voice2:sixth', 'Второй голос: секста над мелодией', { interval: 'sixth' });
 
 // прогрессии и бас — только на слух; первый уровень открыт сразу
-[['prog', 'Прогрессии', ['I–IV–V', '+ vi', '+ ii и iii']], ['bass', 'Линия баса', ['I IV V vi', '+ 2 и 3', '+ обращения']]]
+[['prog', 'Прогрессии', ['I–IV–V', '+ vi', '+ ii и iii']], ['bass', 'Линия баса', ['соло', 'под аккордами', 'грув']]]
   .forEach(([kind, name, levels]) => levels.forEach((l, i) => add({
     id: `E:${kind}:${i + 1}`, track: 'E', family: 'prog', params: { kind, level: i + 1 }, title: `${name}: ${l}`,
     requires: i ? [`E:${kind}:${i}`] : [], modalities: ['hear'],

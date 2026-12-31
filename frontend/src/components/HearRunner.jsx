@@ -49,7 +49,7 @@ export default function HearRunner({ block, states, focus, onDone, makeTrials, o
       snd.forEach((s) => {
         if (s.perc) { playPerc(s.perc, t0 + s.start); return; }
         // чем больше нот разом, тем тише каждая — аккорд не громче одиночной ноты в разы
-        playOnBus(Math.min(1, 1.2 / s.midis.length), () => s.midis.forEach((m) => inst.play(midiToFreq(m), t0 + s.start, s.dur)));
+        playOnBus(Math.min(1, 1.2 / s.midis.length), () => s.midis.forEach((m) => (s.inst ? INSTRUMENTS[s.inst] : inst).play(midiToFreq(m), t0 + s.start, s.dur)));
       });
       const end = Math.max(...snd.map((s) => s.start + s.dur));
       timerRef.current = setTimeout(() => setPlaying(false), end * 1000);

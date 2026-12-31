@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import HearRunner from './HearRunner.jsx';
+import Track from './Track.jsx';
 import SingRunner from './SingRunner.jsx';
 import { unlockAudioContext } from '../audio/synth.js';
 import { warmUp } from '../api.js';
@@ -47,7 +48,7 @@ export default function Practice({ onBack }) {
   const back = (to, text = '‹ Назад') => <button className="back-btn" onClick={to}>{text}</button>;
   if (error || !states) return <div className="screen">{back(onBack)}<p className={error ? 'vocal-error' : 'muted'}>{error ? 'Не удалось загрузить данные. Проверь соединение.' : 'Загрузка…'}</p></div>;
 
-  const items = sec ? itemsOf(sec, f, modality).filter((it) => modality === 'hear' || it.ids.some((id) => singFeasible(SKILL_BY_ID[id], range))) : [];
+  const items = sec && sec !== 'tonic' && sec !== 'track' ? itemsOf(sec, f, modality).filter((it) => modality === 'hear' || it.ids.some((id) => singFeasible(SKILL_BY_ID[id], range))) : [];
   const isOpen = (it) => it.ids.some((id) => states[id] && states[id].unlocked);
   const fewOpen = items.filter(isOpen).length < 2;
   const skipped = off || new Set(items.filter((it) => !fewOpen && !isOpen(it)).map((it) => it.key));
@@ -102,6 +103,8 @@ export default function Practice({ onBack }) {
   const filter = (patch) => { setF({ ...f, ...patch }); setOff(null); };
   const toggle = (key) => { const n = new Set(skipped); if (n.has(key)) n.delete(key); else n.add(key); setOff(n); };
 
+  if (sec === 'tonic' || sec === 'track') return <Track key={sec} tonicOnly={sec === 'tonic'} onBack={() => setSec(null)} />;
+
   if (!sec) {
     return (
       <div className="screen">
@@ -112,6 +115,9 @@ export default function Practice({ onBack }) {
           {chip(modality === 'hear', '🎧 Слух', () => setModality('hear'))}
           {!noMic && chip(modality === 'sing', '🎤 Голос', () => setModality('sing'))}
         </div>
+        {[['tonic', '🎯 Найди тонику'], ['track', '🎛 Трек: тоника, бас, аккорды, мелодия']].map(([k, name]) => (
+          <button key={k} className="card-btn" onClick={() => setSec(k)}><span>{name}</span><span className="muted">›</span></button>
+        ))}
         {Object.entries(SECTIONS).filter(([k]) => (modality === 'sing' ? !HEAR_ONLY.includes(k) : !VOICE_ONLY.includes(k))).map(([k, name]) => (
           <button key={k} className="card-btn" onClick={() => { setSec(k); setOff(HEAR_ONLY.includes(k) ? new Set(SKILLS.filter((s) => s.params && s.params.kind === k && s.params.level > 1).map((s) => s.id)) : null); setOpt((o) => ({ ...o, oneKey: k === 'deg' })); setF((x) => ({ ...x, kind: 'root' })); }}><span>{name}</span><span className="muted">›</span></button>
         ))}

@@ -37,7 +37,7 @@ function getLimiter(audioCtx) {
 // Ударные для ритма: счёт (щелчок), пульс (низкий «бум») и сам удар (деревянная коробочка) — разные на слух
 export function playPerc(kind, startTime) {
   const audioCtx = getAudioContext();
-  const [type, from, to, vol, len] = { count: ['sine', 1800, 1800, 0.25, 0.04], pulse: ['sine', 130, 55, 0.6, 0.12], hit: ['triangle', 900, 700, 0.6, 0.09] }[kind];
+  const [type, from, to, vol, len] = { hat: ['square', 7000, 7000, 0.03, 0.03], count: ['sine', 1800, 1800, 0.25, 0.04], pulse: ['sine', 130, 55, 0.6, 0.12], hit: ['triangle', 900, 700, 0.6, 0.09] }[kind];
   const osc = audioCtx.createOscillator();
   const g = audioCtx.createGain();
   osc.type = type;

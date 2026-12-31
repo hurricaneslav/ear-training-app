@@ -262,8 +262,55 @@ function hearRhythm(def, ctx, n) {
 
 // на 3-й стадии ответ длиннее на один элемент, на 5-й — на два
 const extra = (stage) => (stage >= 5 ? 2 : stage >= 3 ? 1 : 0);
+// Бас — это мелодия нижнего голоса, а не функции аккордов: 1) один бас, 2) бас под аккордами с обращениями и проходящими,
+// 3) грув: синкопы и скачки на октаву под пульс
+function hearBass(def, ctx, n) {
+  const { level } = def.params;
+  const len = 4 + extra(ctx.stage);
+  const major = [0, 2, 4, 5, 7, 9, 11];
+  const lab = (d) => String(d + 1);
+  const options = major.map((_, d) => ({ id: lab(d), label: lab(d) }));
+  const seen = new Set();
+  return Array.from({ length: n }, () => {
+    const T = ctx.root ?? rint(ctx.rng, 50, 57);
+    let line; let tries = 0;
+    do {
+      line = [0];
+      while (line.length < len) {
+        const p = line[line.length - 1];
+        // ходы баса: соседняя ступень (проходящая) чаще, плюс терция, кварта и квинта
+        const step = pick(ctx.rng, [1, -1, 1, -1, 2, -2, 3, -3, 4, -4]);
+        line.push((((p + step) % 7) + 7) % 7);
+      }
+    } while (seen.has(line.join()) && ++tries < 20);
+    seen.add(line.join());
+    // аккорд над каждой нотой выбран по исходной линии и не меняется в «твоём варианте»
+    const over = line.map((d, i) => (i === 0 ? 'I' : pick(ctx.rng, { 0: ['I', 'vi'], 1: ['ii', 'V'], 2: ['I/3', 'iii'], 3: ['IV', 'ii'], 4: ['V', 'I'], 5: ['vi', 'IV/6'], 6: ['V/7'] }[d])));
+    const jump = line.map((_, i) => (level === 3 && i > 0 && ctx.rng() < 0.3 ? 12 : 0));
+    const late = line.map((_, i) => (level === 3 && i > 0 && ctx.rng() < 0.5 ? 0.4 : 0)); // синкопа
+    const play = (l) => [
+      ...cadence(T, false),
+      ...l.flatMap((d, i) => {
+        const at = 3 + i * 0.8 + late[i];
+        return [
+          { midis: [T - 12 + major[d] + jump[i]], start: at, dur: level === 3 ? 0.35 : 0.75, inst: 'bass' },
+          ...(level === 2 ? [{ midis: progChord(T, over[i]).midis.slice(1), start: at, dur: 0.75 }] : []),
+          ...(level === 3 ? [{ midis: [48], start: 3 + i * 0.8, dur: 0.1, perc: 'pulse' }] : []),
+        ];
+      }),
+    ];
+    return {
+      seq: line.slice(1).map(lab), first: '1', options, sounds: play(line), playIds: (given) => play([0, ...given.map((x) => Number(x) - 1)]),
+      prompt: 'Ступени баса по порядку (первая дана)',
+      chords: [{ label: line.map(lab).join(' – '), keys: [...new Set(line)].map((d) => ({ m: T - 12 + major[d], t: lab(d) })), sounds: play(line).filter((s) => s.start >= 3) }],
+      skillId: def.id, recorded: true,
+    };
+  });
+}
+
 function hearProg(def, stage, ctx, n) {
   const { kind, level } = def.params;
+  if (kind === 'bass') return hearBass(def, { ...ctx, stage }, n);
   if (kind === 'dict') return hearDict(def, { ...ctx, stage }, n);
   if (kind === 'rhythm') return hearRhythm(def, { ...ctx, stage }, n);
   const pool = PROG_POOL[kind][level - 1];
