@@ -118,7 +118,7 @@ export function framesToNotes(midi, hopSec, opts = {}) {
     if (rms) {
       const level = median(Array.from(rms.subarray(i, j)));
       for (let t = i + 10; t < j - 10; t++) {
-        if (rms[t] < level * 0.45 && rms[t] <= rms[t - 1] && rms[t] <= rms[t + 1] && t - from >= 10) { segs.push({ midi: LO + path[i], s: from, e: t }); from = t; }
+        if (rms[t] < level * 0.3 && rms[t] <= rms[t - 1] && rms[t] <= rms[t + 1] && t - from >= 15 && j - t >= 15) { segs.push({ midi: LO + path[i], s: from, e: t }); from = t; }
       }
     }
     segs.push({ midi: LO + path[i], s: from, e: j });
@@ -137,12 +137,42 @@ export function framesToNotes(midi, hopSec, opts = {}) {
     const d = g.midi - median(near);
     if (Math.abs(d) >= 10 && g.e - g.s < 30) g.midi -= Math.sign(d) * 12;
   });
+  // «па-па-па» на быстрых фразах: это чаще всего подъезды и переходы между слогами, а не отдельные ноты
+  const short = Math.round(0.12 / hopSec);
+  for (let i = 0; i < segs.length; i++) {
+    const g = segs[i], a = segs[i - 1], b = segs[i + 1];
+    if (g.e - g.s >= short) continue;
+    const nearA = a && g.s - a.e <= 5, nearB = b && b.s - g.e <= 5;
+    if (nearA && nearB && a.midi === b.midi && Math.abs(g.midi - a.midi) <= 2) { a.e = b.e; segs.splice(i, 2); i--; } // дрожание туда-обратно
+    else if (nearB && (Math.abs(b.midi - g.midi) <= 2 || (nearA && (g.midi - a.midi) * (b.midi - g.midi) > 0))) { b.s = g.s; segs.splice(i, 1); i--; } // подъезд или проходящий кусок
+  }
   // мелкие щели закрываем, чтобы мелодия текла
   segs.forEach((g, i) => { const nx = segs[i + 1]; if (nx && nx.s - g.e <= 8) g.e = nx.s; });
   return segs.map((g) => {
     const start = Math.max(0, offsetSec + g.s * hopSec - hopSec / 2);
     return { midi: g.midi, start, dur: offsetSec + g.e * hopSec - hopSec / 2 - start };
   });
+}
+
+// Темп по началам нот: ищем, на какую сетку восьмых они ложатся лучше всего (окнами по 12 с, чтобы терпеть плавание).
+// По одному голосу это оценка: бывает вдвое быстрее/медленнее, поэтому темп можно поправить после.
+export function estimateBpm(notes) {
+  if (notes.length < 6) return 100;
+  let best = 100, top = -1;
+  for (let bpm = 60; bpm <= 160; bpm += 0.5) {
+    const g = 30 / bpm;
+    const win = new Map();
+    for (const n of notes) {
+      const k = Math.floor(n.start / 12), w = Math.min(n.dur, 0.6), ph = (2 * Math.PI * n.start) / g;
+      const v = win.get(k) || [0, 0];
+      win.set(k, [v[0] + w * Math.cos(ph), v[1] + w * Math.sin(ph)]);
+    }
+    let score = 0;
+    win.forEach(([c, s]) => { score += Math.hypot(c, s); });
+    score *= Math.exp(-0.5 * (Math.log2(bpm / 100) / 0.6) ** 2);
+    if (score > top) { top = score; best = bpm; }
+  }
+  return Math.round(best);
 }
 
 // ---------- 3. секунды → доли + квантизация ----------
@@ -157,10 +187,11 @@ export function notesToBeats(notes, bpm, grid = 0.25) {
 }
 
 // Всё вместе: сэмплы 16 кГц → ноты в долях
-export async function transcribeSamples(samples, sr, { bpm = 100, grid = 0.25, minNote = 0.09, onProgress } = {}) {
+export async function transcribeSamples(samples, sr, { bpm: wanted = null, grid = 0, minNote = 0.09, onProgress } = {}) {
   const { midi, rms, hopSec, offsetSec } = await trackPitch(samples, sr, { onProgress });
   const raw = framesToNotes(midi, hopSec, { offsetSec, minNote, rms });
-  return { raw, ...notesToBeats(raw, bpm, grid) };
+  const bpm = wanted || estimateBpm(raw);
+  return { raw, bpm, ...notesToBeats(raw, bpm, grid) };
 }
 
 // ---------- браузер: файл → моно 16 кГц ----------

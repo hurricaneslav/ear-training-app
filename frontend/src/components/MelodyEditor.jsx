@@ -44,7 +44,7 @@ export default function MelodyEditor({ melody, cfg, onSave, onDelete, onBack }) 
   const [recGrid, setRecGrid] = useState(0.25);
   const [midiIn, setMidiIn] = useState({ inputs: [], sel: '', asked: false });
   const [impBpm, setImpBpm] = useState(100);
-  const [impGrid, setImpGrid] = useState(0.25);
+  const [impGrid, setImpGrid] = useState(0); // без квантизации: ноты стоят ровно там, где спеты
 
   const notesRef = useRef(notes);
   const histRef = useRef({ past: [], future: [] });
@@ -554,7 +554,7 @@ export default function MelodyEditor({ melody, cfg, onSave, onDelete, onBack }) 
     const samples = imp.samples;
     setImp((st) => ({ ...st, busy: true, progress: 0, msg: 'Распознаю высоту голоса…' }));
     try {
-      const res = await transcribeSamples(samples, TARGET_SR, { bpm: impBpm, grid: impGrid, onProgress: (p) => setImp((st) => ({ ...st, progress: p })) });
+      const res = await transcribeSamples(samples, TARGET_SR, { grid: impGrid, onProgress: (p) => setImp((st) => ({ ...st, progress: p })) });
       if (!res.raw.length) {
         setImp((st) => ({ ...st, samples: null, busy: false, msg: 'Голос не найден: в записи нет чётко различимой мелодии. Нужен изолированный вокал без музыки.' }));
         return;
@@ -562,11 +562,12 @@ export default function MelodyEditor({ melody, cfg, onSave, onDelete, onBack }) 
       pushHist();
       setNotes(res.notes);
       setSel(null);
-      setBpm(impBpm);
+      setImpBpm(res.bpm);
+      setBpm(res.bpm);
       setBeats(res.beats);
       if (!melody && name === 'Новая мелодия' && imp.name) setName(imp.name.replace(/\.[^.]+$/, '').slice(0, 80));
       // запись из памяти убираем: оставляем только найденные ноты (несколько килобайт)
-      setImp((st) => ({ ...st, samples: null, raw: res.raw, busy: false, progress: 1, msg: `Найдено нот: ${res.notes.length}. Аудиофайл не сохранён — взяты только ноты. Проверь их ниже и поправь: убери лишние (правая кнопка), подвинь, растяни.` }));
+      setImp((st) => ({ ...st, samples: null, raw: res.raw, busy: false, progress: 1, msg: `Найдено нот: ${res.notes.length}, темп определён: ${res.bpm}. Аудиофайл не сохранён — взяты только ноты. Проверь их ниже и поправь: убери лишние (правая кнопка), подвинь, растяни.` }));
       setTimeout(() => scrollToNotes(res.notes), 50);
     } catch (err) {
       setImp((st) => ({ ...st, samples: null, busy: false, msg: `Ошибка распознавания: ${err.message}` }));
@@ -798,9 +799,9 @@ export default function MelodyEditor({ melody, cfg, onSave, onDelete, onBack }) 
             {imp.name ? `Файл: ${imp.name}` : 'Выбрать файл…'}
             <input type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" onChange={onFile} disabled={imp.busy} />
           </label>
-          <label className="me-field">Темп записи, BPM
+          {imp.raw && <label className="me-field">Темп (определён сам, можно поправить)
             <input className="me-input" type="number" min={20} max={300} value={impBpm} onChange={(e) => setImpBpm(Math.max(20, Math.min(300, Number(e.target.value) || 100)))} />
-          </label>
+          </label>}
           <label className="me-field">Квантизация
             <select className="me-input" value={impGrid} onChange={(e) => setImpGrid(Number(e.target.value))}>
               <option value={0.5}>1/2 доли</option>
