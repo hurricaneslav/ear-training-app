@@ -1,4 +1,4 @@
-import { detectPitch, freqToMidi } from './pitch.js';
+import { freqToMidi } from './pitch.js';
 import { finalizeBeats } from '../vocal/melody.js';
 
 // Перевод изолированного вокала в ноты («как в Melodyne», но одноголосный и попроще):
@@ -11,125 +11,138 @@ const median = (a) => {
 };
 
 // ---------- 1. контур высоты ----------
-// Возвращает midi по кадрам (NaN — нет голоса/не тональный звук) и шаг кадров в секундах.
+// Как в pYIN: на каждом кадре берём несколько кандидатов высоты и выбираем путь через всю запись (Витерби),
+// чтобы случайные призвуки и ошибки на октаву не проходили.
+function candidates(buf, sr, minHz, maxHz) {
+  const half = buf.length >> 1;
+  const tauMax = Math.min(half - 1, Math.floor(sr / minHz));
+  const tauMin = Math.max(2, Math.floor(sr / maxHz));
+  const cm = new Float32Array(tauMax + 2).fill(1);
+  let run = 0;
+  for (let t = 1; t <= tauMax; t++) {
+    let d = 0;
+    for (let j = 0; j < half; j++) { const x = buf[j] - buf[j + t]; d += x * x; }
+    run += d;
+    cm[t] = run ? (d * t) / run : 1;
+  }
+  const out = [];
+  for (let t = tauMin; t < tauMax; t++) {
+    if (cm[t] < 0.6 && cm[t] <= cm[t - 1] && cm[t] < cm[t + 1]) {
+      const den = cm[t - 1] + cm[t + 1] - 2 * cm[t];
+      const tau = den ? t + (cm[t - 1] - cm[t + 1]) / (2 * den) : t;
+      out.push({ m: freqToMidi(sr / tau), c: cm[t] + 0.03 * Math.log2(t / tauMin) }); // лёгкий перевес короткому периоду
+    }
+  }
+  return out.sort((x, y) => x.c - y.c).slice(0, 5);
+}
+
 export async function trackPitch(samples, sr, opts = {}) {
   const { win = 1024, minHz = 70, maxHz = 1000, onProgress } = opts;
-  const hop = Math.round(sr * 0.01); // шаг 10 мс
+  const hop = Math.round(sr * 0.01);
   const n = Math.max(0, Math.floor((samples.length - win) / hop) + 1);
-
   const rms = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     let s = 0;
-    const o = i * hop;
-    for (let j = 0; j < win; j++) s += samples[o + j] * samples[o + j];
+    for (let j = i * hop; j < i * hop + win; j++) s += samples[j] * samples[j];
     rms[i] = Math.sqrt(s / win);
   }
-  // порог «есть голос» — доля от типичной громкости записи, а не фиксированное число:
-  // работает и на тихих, и на громких файлах
-  const sorted = Float32Array.from(rms).sort();
-  const p90 = n ? sorted[Math.floor(n * 0.9)] : 0;
-  const gate = Math.max(0.0015, p90 * 0.12);
-
-  const midi = new Float32Array(n).fill(NaN);
+  const p90 = n ? Float32Array.from(rms).sort()[Math.floor(n * 0.9)] : 0;
+  const gate = Math.max(0.0015, p90 * 0.1);
+  const UNVOICED = { m: NaN, c: 0.4 };
+  const cols = [], back = [];
+  let prev = [], cost = [];
   for (let i = 0; i < n; i++) {
-    if (rms[i] >= gate) {
-      const r = detectPitch(samples.subarray(i * hop, i * hop + win), sr, { minHz, maxHz, rmsGate: 0 });
-      if (r) midi[i] = freqToMidi(r.freq);
-    }
-    if (i % 150 === 0) {
-      if (onProgress) onProgress(i / n);
-      await new Promise((res) => setTimeout(res, 0)); // отдаём управление, чтобы страница не зависала
-    }
+    const col = rms[i] >= gate ? [...candidates(samples.subarray(i * hop, i * hop + win), sr, minHz, maxHz), UNVOICED] : [UNVOICED];
+    const from = [];
+    const next = col.map((s, k) => {
+      let best = i ? Infinity : 0, arg = 0;
+      prev.forEach((p, q) => {
+        const a = Number.isNaN(p.m), b = Number.isNaN(s.m);
+        const move = a && b ? 0 : a || b ? 0.2 : Math.min(1.4, 0.13 * Math.abs(p.m - s.m));
+        if (cost[q] + move < best) { best = cost[q] + move; arg = q; }
+      });
+      from[k] = arg;
+      return best + s.c;
+    });
+    cols.push(col); back.push(from); prev = col; cost = next;
+    if (i % 150 === 0) { if (onProgress) onProgress(i / n); await new Promise((res) => setTimeout(res, 0)); }
   }
-  return { midi, hopSec: hop / sr, offsetSec: win / 2 / sr };
+  const midi = new Float32Array(n).fill(NaN);
+  let k = cost.indexOf(Math.min(...cost));
+  for (let i = n - 1; i >= 0; i--) { midi[i] = cols[i][k].m; k = back[i][k]; }
+  return { midi, rms, hopSec: hop / sr, offsetSec: win / 2 / sr };
 }
 
 // ---------- 2. контур → ноты (в секундах) ----------
-function cleanContour(midi) {
-  const n = midi.length;
-  const out = Float32Array.from(midi);
-  // выбросы: кадры, резко (> 5 полутонов) выпадающие из окружения — обычно «скачок на октаву» YIN
-  for (let i = 0; i < n; i++) {
-    if (Number.isNaN(midi[i])) continue;
-    const near = [];
-    for (let k = Math.max(0, i - 4); k <= Math.min(n - 1, i + 4); k++) if (!Number.isNaN(midi[k])) near.push(midi[k]);
-    if (near.length >= 4 && Math.abs(midi[i] - median(near)) > 5) out[i] = NaN;
-  }
-  // медианный фильтр по 5 кадрам — убирает дрожание
-  const sm = Float32Array.from(out);
-  for (let i = 0; i < n; i++) {
-    if (Number.isNaN(out[i])) continue;
-    const w = [];
-    for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) if (!Number.isNaN(out[k])) w.push(out[k]);
-    sm[i] = median(w);
-  }
-  // короткие провалы (≤ 4 кадров) между близкими значениями — заполняем
-  let i = 0;
-  while (i < n) {
-    if (Number.isNaN(sm[i])) {
-      let j = i;
-      while (j < n && Number.isNaN(sm[j])) j++;
-      if (i > 0 && j < n && j - i <= 4 && Math.abs(sm[i - 1] - sm[j]) < 1) {
-        for (let k = i; k < j; k++) sm[k] = sm[i - 1] + ((sm[j] - sm[i - 1]) * (k - i + 1)) / (j - i + 1);
-      }
-      i = j;
-    } else i++;
-  }
-  return sm;
-}
-
+// Второй Витерби: состояния — полутоны и пауза. Смена ноты «стоит дорого», поэтому вибрато, подъезды
+// и дрожание усредняются в одну ноту, а настоящий переход на полутон проходит за ~50 мс.
 export function framesToNotes(midi, hopSec, opts = {}) {
-  const { minNote = 0.09, maxGap = 0.06, switchFrames = 4, switchSemi = 0.65, offsetSec = 0 } = opts;
-  const m = cleanContour(midi);
-  const n = m.length;
-  const segs = [];
-  let cur = null, pend = [], gap = 0;
-  const close = () => { if (cur) segs.push(cur); cur = null; pend = []; };
-
-  for (let i = 0; i < n; i++) {
-    const v = m[i];
-    if (Number.isNaN(v)) {
-      gap++;
-      if (cur && gap * hopSec > maxGap) close();
-      continue;
-    }
-    gap = 0;
-    if (!cur) { cur = { s: i, e: i, vals: [v] }; continue; }
-    const center = median(cur.vals.slice(-15));
-    if (Math.abs(v - center) > switchSemi) {
-      pend.push({ i, v });
-      if (pend.length >= switchFrames) { // новая нота: отклонение держится дольше 40 мс
-        segs.push(cur);
-        cur = { s: pend[0].i, e: i, vals: pend.map((p) => p.v) };
-        pend = [];
-      }
-    } else {
-      for (const p of pend) cur.vals.push(p.v); // короткий всплеск — считаем частью той же ноты
-      pend = [];
-      cur.vals.push(v);
-      cur.e = i;
-    }
+  const { minNote = 0.09, offsetSec = 0, rms = null } = opts;
+  const n = midi.length;
+  // поправка на строй певца: если всё спето на 30–40 центов мимо, ноты не должны прыгать между соседними
+  let sin = 0, cos = 0;
+  for (let i = 3; i < n; i++) {
+    if (Math.abs(midi[i] - midi[i - 3]) < 0.3) { sin += Math.sin(2 * Math.PI * midi[i]); cos += Math.cos(2 * Math.PI * midi[i]); }
   }
-  close();
-
-  let notes = segs.map((sg) => {
-    const start = offsetSec + sg.s * hopSec - hopSec / 2;
-    const end = offsetSec + (sg.e + 1) * hopSec - hopSec / 2;
-    return { midi: Math.round(median(sg.vals)), start: Math.max(0, start), dur: end - Math.max(0, start) };
-  });
-
-  const mergeSame = (list) => {
-    const out = [];
-    for (const nt of list) {
-      const prev = out[out.length - 1];
-      if (prev && prev.midi === nt.midi && nt.start - (prev.start + prev.dur) < maxGap + 0.03) {
-        prev.dur = nt.start + nt.dur - prev.start;
-      } else out.push({ ...nt });
+  const tune = Math.atan2(sin, cos) / (2 * Math.PI);
+  const LO = 36, N = 52, REST = N, SWITCH = 8, EDGE = 2;
+  let cost = new Float64Array(N + 1);
+  const back = [];
+  for (let i = 0; i < n; i++) {
+    const p = midi[i] - tune;
+    let a = 0;
+    for (let s = 1; s < N; s++) if (cost[s] < cost[a]) a = s;
+    const next = new Float64Array(N + 1), from = new Uint8Array(N + 1);
+    for (let s = 0; s <= N; s++) {
+      let best = cost[s], arg = s;
+      if (s === REST) { if (cost[a] + EDGE < best) { best = cost[a] + EDGE; arg = a; } }
+      else {
+        if (cost[a] + SWITCH < best) { best = cost[a] + SWITCH; arg = a; }
+        if (cost[REST] + EDGE < best) { best = cost[REST] + EDGE; arg = REST; }
+      }
+      const em = Number.isNaN(p) ? (s === REST ? 0 : 1) : s === REST ? 2 : Math.min(4, ((p - LO - s) / 0.8) ** 2);
+      next[s] = best + em; from[s] = arg;
     }
-    return out;
-  };
-  notes = mergeSame(notes).filter((nt) => nt.dur >= minNote);
-  return mergeSame(notes);
+    cost = next; back.push(from);
+  }
+  const path = new Uint8Array(n);
+  let k = cost.indexOf(Math.min(...cost));
+  for (let i = n - 1; i >= 0; i--) { path[i] = k; k = back[i][k]; }
+
+  let segs = [];
+  for (let i = 0, j = 0; i < n; i = j) {
+    while (j < n && path[j] === path[i]) j++;
+    if (path[i] === REST) continue;
+    // повтор той же ноты на новом слоге — виден по провалу громкости
+    let from = i;
+    if (rms) {
+      const level = median(Array.from(rms.subarray(i, j)));
+      for (let t = i + 10; t < j - 10; t++) {
+        if (rms[t] < level * 0.45 && rms[t] <= rms[t - 1] && rms[t] <= rms[t + 1] && t - from >= 10) { segs.push({ midi: LO + path[i], s: from, e: t }); from = t; }
+      }
+    }
+    segs.push({ midi: LO + path[i], s: from, e: j });
+  }
+  // обрывки короче minNote отдаём соседу, если он вплотную
+  const min = Math.round(minNote / hopSec);
+  segs = segs.filter((g, i) => {
+    if (g.e - g.s >= min) return true;
+    const nx = segs[i + 1];
+    if (nx && nx.s - g.e <= 5 && Math.abs(nx.midi - g.midi) <= 2) nx.s = g.s;
+    return false;
+  });
+  // короткий одиночный скачок на октаву возвращаем к соседям
+  segs.forEach((g, i) => {
+    const near = segs.slice(Math.max(0, i - 3), i + 4).map((x) => x.midi);
+    const d = g.midi - median(near);
+    if (Math.abs(d) >= 10 && g.e - g.s < 30) g.midi -= Math.sign(d) * 12;
+  });
+  // мелкие щели закрываем, чтобы мелодия текла
+  segs.forEach((g, i) => { const nx = segs[i + 1]; if (nx && nx.s - g.e <= 8) g.e = nx.s; });
+  return segs.map((g) => {
+    const start = Math.max(0, offsetSec + g.s * hopSec - hopSec / 2);
+    return { midi: g.midi, start, dur: offsetSec + g.e * hopSec - hopSec / 2 - start };
+  });
 }
 
 // ---------- 3. секунды → доли + квантизация ----------
@@ -145,8 +158,8 @@ export function notesToBeats(notes, bpm, grid = 0.25) {
 
 // Всё вместе: сэмплы 16 кГц → ноты в долях
 export async function transcribeSamples(samples, sr, { bpm = 100, grid = 0.25, minNote = 0.09, onProgress } = {}) {
-  const { midi, hopSec, offsetSec } = await trackPitch(samples, sr, { onProgress });
-  const raw = framesToNotes(midi, hopSec, { offsetSec, minNote });
+  const { midi, rms, hopSec, offsetSec } = await trackPitch(samples, sr, { onProgress });
+  const raw = framesToNotes(midi, hopSec, { offsetSec, minNote, rms });
   return { raw, ...notesToBeats(raw, bpm, grid) };
 }
 
