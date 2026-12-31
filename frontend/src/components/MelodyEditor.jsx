@@ -310,11 +310,18 @@ export default function MelodyEditor({ melody, cfg, onSave, onDelete, onBack }) 
     const inst = instrument();
     let t0 = ctx.currentTime + 0.1;
     const len = b - a;
-    const schedule = () => all.forEach((n) => {
+    let queue = [];
+    const fill = () => {
+      while (queue.length && queue[0].at < ctx.currentTime + 1.5) {
+        const q = queue.shift();
+        if (q.at > ctx.currentTime - 0.1) inst.play(q.freq, Math.max(q.at, ctx.currentTime), q.dur);
+      }
+    };
+    const schedule = () => { all.forEach((n) => {
       const s0 = Math.max(n.start, a), e0 = Math.min(n.start + n.dur, b);
       if (e0 - s0 <= 0.001) return;
-      inst.play(midiToFreq(n.midi), t0 + (s0 - a) * beatSec, Math.max(0.12, (e0 - s0) * beatSec * 0.95));
-    });
+      queue.push({ freq: midiToFreq(n.midi), at: t0 + (s0 - a) * beatSec, dur: Math.max(0.12, (e0 - s0) * beatSec * 0.95) });
+    }); fill(); };
     schedule();
     playRef.current = { t0, beatSec, end: b };
     setPlaying(true);
@@ -324,6 +331,7 @@ export default function MelodyEditor({ melody, cfg, onSave, onDelete, onBack }) 
         if (loopRef.current && sect) { t0 += len * beatSec; pos -= len; schedule(); }
         else { stopPlay(); return; }
       }
+      fill();
       playheadRef.current = a + Math.max(0, pos);
       draw(playheadRef.current);
       follow(playheadRef.current);
