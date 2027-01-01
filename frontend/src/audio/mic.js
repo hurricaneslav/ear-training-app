@@ -8,6 +8,16 @@ const MIN_GATE = 0.0004;
 const MAX_GATE = 0.03;
 const DEFAULT_FLOOR = 0.0012;
 
+// Bluetooth-наушники: если брать микрофон из них, телефон переводит их в «режим звонка» (плохой звук, обрывы).
+// Поэтому в режиме «авто» при подключённых беспроводных стараемся взять микрофон самого телефона.
+const BT = /bluetooth|buds|airpods|hands-?free/i;
+const PHONE = /speakerphone|built-?in|internal|встроенн|iphone/i;
+export const getMicDevice = () => { try { return localStorage.getItem('mic_device') || ''; } catch (e) { return ''; } };
+export const setMicDevice = (v) => { try { localStorage.setItem('mic_device', v); } catch (e) { /* не страшно */ } };
+export const listMics = async () => {
+  try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) { return []; }
+};
+
 // Обёртка над микрофоном: открывает поток, каждый кадр отдаёт высоту голоса и уровень сигнала.
 // Порог тишины не фиксированный, а считается от шума комнаты, измеренного в начале (калибровка):
 // поэтому не нужно подкручивать усиление на звуковой карте и сидеть близко к микрофону.
@@ -31,12 +41,25 @@ export class MicTracker {
 
   async open({ agc = true, sens = 'high' } = {}) {
     this.sens = sens;
-    const key = agc ? 'agc' : 'raw';
+    const pref = getMicDevice();
+    const key = `${agc ? 'agc' : 'raw'}|${pref}`;
     if (!this.stream || this.streamKey !== key || !this.isLive()) {
       this.closeStream();
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: agc },
-      });
+      const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: agc };
+      const get = (id) => navigator.mediaDevices.getUserMedia({ audio: id ? { ...base, deviceId: { exact: id } } : base });
+      try { this.stream = await get(pref); } catch (e) { if (!pref) throw e; this.stream = await get(''); }
+      if (!pref) {
+        const mics = await listMics();
+        const phone = mics.find((d) => PHONE.test(d.label));
+        if (phone && mics.some((d) => BT.test(d.label))) {
+          this.stream.getTracks().forEach((t) => t.stop());
+          try { this.stream = await get(phone.deviceId); } catch (e) { this.stream = await get(''); }
+        }
+      }
+      this.events = [];
+      const t0 = Date.now();
+      const note = (name) => this.events.push(`${name} ${((Date.now() - t0) / 1000).toFixed(1)}с`);
+      this.stream.getAudioTracks().forEach((t) => ['mute', 'unmute', 'ended'].forEach((n) => t.addEventListener(n, () => note(n))));
       this.streamKey = key;
     }
     const ctx = await ensureAudioRunning();
@@ -53,6 +76,13 @@ export class MicTracker {
   isLive() {
     const tr = this.stream ? this.stream.getAudioTracks() : [];
     return tr.length > 0 && tr.some((t) => t.readyState === 'live');
+  }
+
+  // строка для скриншота, когда микрофон ведёт себя странно
+  info() {
+    const t = this.stream && this.stream.getAudioTracks()[0];
+    if (!t) return 'микрофон не открыт';
+    return `вход: ${t.label || 'без названия'} · ${this.ctx ? `${this.ctx.sampleRate} Гц, ${this.ctx.state}, ${this.ctx.currentTime.toFixed(0)}с` : ''} · ${(this.events || []).slice(-4).join(', ') || 'без сбоев'}`;
   }
 
   beginCalibration() { this.calib = []; }

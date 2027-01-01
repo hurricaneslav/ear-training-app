@@ -10,6 +10,7 @@ import { nextTonic, volToGain } from '../vocal/settings.js';
 import VocalSettings, { SoundControls, SensControl, TONIC_MIN, TONIC_MAX } from './VocalSettings.jsx';
 import { api } from '../api.js';
 import { markActivity } from '../streak.js';
+import MicSetup from './MicSetup.jsx';
 
 const MEL0 = 2.4;       // сек: сначала играет тоника, потом начинается мелодия
 const GAP2 = 2.0;       // сек между «слушаю фразу» и «повторяю» в режиме «сначала фраза»
@@ -461,6 +462,7 @@ export default function VocalSession({ level, cfg, onCfg, practice = false, embe
             )}
           </div>}
 
+          <MicSetup mic={micRef.current} />
           <canvas ref={canvasRef} className="vocal-canvas" />
           <p className="muted" style={{ marginTop: 6 }}>
             Синие блоки — что петь, на них подписана ступень (1 — тоника). Красная линия — твой голос. После ноты блок краснеет, желтеет или зеленеет. Полоска справа вверху — уровень микрофона (белая метка — порог). Лучше в наушниках.

@@ -14,6 +14,7 @@ import Keys from './Keys.jsx';
 import { cadence } from '../trainer/material.js';
 import { degName, MODES } from '../trainer/theory.js';
 import { markActivity } from '../streak.js';
+import MicSetup from './MicSetup.jsx';
 
 const ATTEMPTS = { hold: 3, attack: 4, dynamics: 3, siren: 3, range: 2 };
 const GREEN = '#22c55e', YELLOW = '#eab308', RED = '#ef4444', BLUE = '#2f7bff', VOICE = '#ff4d6d';
@@ -390,6 +391,7 @@ export default function SingRunner({ block, states, range, onDone, onSkip, onRan
           )}
         </div>
       )}
+      <MicSetup mic={micRef.current} onChange={openMic} />
       <canvas ref={cvRef} className="sing-canvas" />
       <div className="mic-meter">
         <span>🎤</span>
