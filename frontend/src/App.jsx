@@ -1,5 +1,6 @@
 import { useState, useEffect, useSyncExternalStore } from 'react';
 import Practice from './components/Practice.jsx';
+import InstrumentPractice from './components/InstrumentPractice.jsx';
 import Vocal from './components/Vocal.jsx';
 import Achievements from './components/Achievements.jsx';
 import Trainer from './components/Trainer.jsx';
@@ -61,6 +62,9 @@ export default function App() {
             <span>🎧 Свободная практика</span>
             <span className="muted">›</span>
           </button>
+          <button className="card-btn" onClick={() => setScreen('instrument')}>
+            <span>🎸 Практика на инструменте</span><span className="muted">›</span>
+          </button>
           <button className="card-btn" onClick={() => setScreen('vocal')}>
             <span>🎤 Вокал — упражнения по уровням</span>
             <span className="muted">›</span>
@@ -72,6 +76,7 @@ export default function App() {
         </div>
       )}
 
+      {screen === 'instrument' && <InstrumentPractice onBack={() => setScreen('home')} />}
       {screen === 'practice' && <Practice onBack={() => setScreen('home')} />}
 
       {screen === 'vocal' && <Vocal onBack={() => setScreen('home')} />}

@@ -77,7 +77,7 @@ export async function trackPitch(samples, sr, opts = {}) {
 // Второй Витерби: состояния — полутоны и пауза. Смена ноты «стоит дорого», поэтому вибрато, подъезды
 // и дрожание усредняются в одну ноту, а настоящий переход на полутон проходит за ~50 мс.
 export function framesToNotes(midi, hopSec, opts = {}) {
-  const { minNote = 0.09, offsetSec = 0, rms = null } = opts;
+  const { minNote = 0.09, offsetSec = 0, rms = null, lo = 36 } = opts; // lo: бас ниже до большой октавы
   const n = midi.length;
   // поправка на строй певца: если всё спето на 30–40 центов мимо, ноты не должны прыгать между соседними
   let sin = 0, cos = 0;
@@ -85,7 +85,7 @@ export function framesToNotes(midi, hopSec, opts = {}) {
     if (Math.abs(midi[i] - midi[i - 3]) < 0.3) { sin += Math.sin(2 * Math.PI * midi[i]); cos += Math.cos(2 * Math.PI * midi[i]); }
   }
   const tune = Math.atan2(sin, cos) / (2 * Math.PI);
-  const LO = 36, N = 52, REST = N, SWITCH = 8, EDGE = 2;
+  const LO = lo, N = 52, REST = N, SWITCH = 8, EDGE = 2;
   let cost = new Float64Array(N + 1);
   const back = [];
   for (let i = 0; i < n; i++) {
